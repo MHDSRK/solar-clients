@@ -30,7 +30,7 @@ STAGES = ["New Client", "Documents Pending", "Documentation Completed", "Loan Pr
 MODES = ["Cash", "Bank Transfer", "UPI", "Cheque", "Loan", "Other"]
 FIELDS = ["name", "place", "phone", "consumer", "email", "address", "panel", "inverter", "notes"]
 USERNAME = os.environ.get("DISUN_USERNAME", "admin")
-INSECURE = os.environ.get("DISUN_LOCAL_HTTP") == "1"
+INSECURE = os.environ.get("DISUN_LOCAL_HTTP") == "1" and os.environ.get("VERCEL") != "1"
 TTL = 8 * 3600
 DUMMY_SALT = secrets.token_bytes(16)
 
@@ -221,6 +221,8 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path in assets:
             name, mime = assets[path]
             return self.send(200, (ROOT / "static" / name).read_bytes(), mime)
+        if method == "POST" and path == "/api/login" and not DATABASE_URL:
+            return self.error(503, "Database configuration is missing. Contact the administrator.")
         if method == "POST" and path == "/api/login":
             return self.login()
         username, token = self.session()
