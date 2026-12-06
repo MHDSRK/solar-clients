@@ -18,7 +18,7 @@ const button = (action, label, glyph, extra = "") => '<button type="button" clas
 const iconButton = (action, label, glyph, extra = "") => '<button type="button" class="iconbtn ' + extra + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(glyph) + '</button>';
 const badge = (label, color, style = "") => '<span class="badge ' + color + '"' + (style ? ' style="' + style + '"' : "") + '><span class="badge-label">' + esc(label) + '</span></span>';
 const statuses = ["Paid", "Partially Paid", "Unpaid", "No Contract"];
-const stageColors = ["#f04438", "#f65331", "#fa642a", "#fc7623", "#ff891b", "#ffa20f", "#ffbb08", "#ffd329", "#e6dc20", "#bdd52a", "#86ca31", "#32a663"];
+const stageColors = ["#f04438", "#f65331", "#fa642a", "#fc7623", "#ff891b", "#ffbb08", "#ffd329", "#e6dc20", "#bdd52a", "#86ca31", "#58b83c", "#32a663"];
 const legacyStageProgress = new Map([
   ["Documents Pending", 0], ["Documentation Completed", 1], ["Loan Processing", 2],
   ["KSEB Application", 3], ["Feasibility Approved", 3], ["Installation Scheduled", 6],
