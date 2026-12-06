@@ -28,6 +28,8 @@ STAGES = ["New Client", "Documents Pending", "Documentation Completed", "Loan Pr
           "Completion Documents Submitted", "KSEB Inspection", "Net Meter Installed",
           "Plant Commissioned", "Subsidy Processing", "Project Completed", "On Hold", "Cancelled"]
 MODES = ["Cash", "Bank Transfer", "UPI", "Cheque", "Loan", "Other"]
+DOCUMENTS = ["Aadhaar card", "PAN card", "Latest electricity bill",
+             "Property/ownership proof", "Bank details", "Signed agreement"]
 FIELDS = ["name", "place", "phone", "consumer", "email", "address", "panel", "inverter", "notes"]
 USERNAME = os.environ.get("DISUN_USERNAME", "admin")
 INSECURE = os.environ.get("DISUN_LOCAL_HTTP") == "1" and os.environ.get("VERCEL") != "1"
@@ -89,6 +91,12 @@ def clean(data):
         if body[key] not in options:
             raise ValueError("Select a valid " + key + ".")
     body["archived"] = data.get("archived") is True
+    collected = data.get("collectedDocuments", [])
+    if (not isinstance(collected, list) or len(collected) > len(DOCUMENTS) or
+            any(not isinstance(item, str) or item not in DOCUMENTS for item in collected) or
+            len(set(collected)) != len(collected)):
+        raise ValueError("Invalid document checklist.")
+    body["collectedDocuments"] = collected
     for key, maximum in [("capacity", 10000000), ("contract", 10000000000000)]:
         value = data.get(key, 0)
         if type(value) is not int or not 0 <= value <= maximum:
@@ -227,7 +235,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.login()
         username, token = self.session()
         if method == "GET" and path == "/api/session":
-            return self.send(200, dict(username=username, default=USERNAME, stages=STAGES, modes=MODES, preview=False))
+            return self.send(200, dict(username=username, default=USERNAME, stages=STAGES, modes=MODES,
+                                       documents=DOCUMENTS, preview=False))
         if not username:
             return self.error(401, "Sign in to continue.")
         if method == "POST" and path == "/api/logout":

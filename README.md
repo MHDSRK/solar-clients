@@ -50,8 +50,8 @@ The login page is reachable at the deployment URL. Client data, documents, and e
 
 ## Data and limits
 
-- Uploads are capped at **3 MB per document** to fit Vercel Functions' 4.5 MB request and response limit, including base64 encoding on uploads.
-- PostgreSQL stores client records, sessions, and document bytes. Include the database in your backup plan.
+- The Documents tab tracks whether the Aadhaar card, PAN card, latest electricity bill, property/ownership proof, bank details, and signed agreement have been collected. Checklist state is stored with each client record.
+- PostgreSQL stores client records, sessions, and any previously uploaded document bytes. Include the database in your backup plan.
 - The previous Cloud preview uses SQLite. Its demo records and credentials are intentionally absent from this package. GitHub and Vercel deploy the code, while your database stores your records.
 - The dashboard calculates cash-basis net profit or loss as payments received minus recorded expenses. Historical totals include archived clients.
 

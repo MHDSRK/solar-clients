@@ -4,7 +4,7 @@ const app = document.querySelector("#app");
 const dialog = document.querySelector("#editor");
 const toast = document.querySelector("#toast");
 const filters = { search: "", stage: "", status: "", capacity: "", mode: "", sort: "updated" };
-const state = { clients: [], account: null, session: null, page: "dashboard", tab: "overview", more: false, otherAdmin: false };
+const state = { clients: [], account: null, session: null, page: "dashboard", tab: "overview", more: false, otherAdmin: false, menuOpen: false };
 const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2, minimumFractionDigits: 0 });
 const money = paise => currency.format(paise / 100);
 const dateLabel = date => date ? date.slice(0, 10).split("-").reverse().join("/") : "—";
@@ -12,6 +12,7 @@ const initials = name => name.split(/\s+/).slice(0, 2).map(word => word[0]).join
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]);
 const icon = name => '<i data-lucide="' + name + '" aria-hidden="true"></i>';
 const brand = '<div class="brand"><div class="logo">' + icon("sun") + '</div><div>DISUN<small>ENERGY</small></div></div>';
+const brandIcon = '<div class="brand"><div class="logo">' + icon("sun") + '</div></div>';
 const repaint = () => window.lucide?.createIcons();
 const button = (action, label, glyph, extra = "") => '<button type="button" class="btn ' + extra + '" data-act="' + action + '">' + (glyph ? icon(glyph) : "") + esc(label) + '</button>';
 const iconButton = (action, label, glyph, extra = "") => '<button type="button" class="iconbtn ' + extra + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(glyph) + '</button>';
@@ -33,6 +34,8 @@ const options = (items, value) => items.map(item => {
 }).join("");
 const theme = () => document.documentElement.dataset.theme;
 const themeButton = () => iconButton("theme", theme() === "dark" ? "Use light mode" : "Use dark mode", theme() === "dark" ? "sun" : "moon");
+const menuThemeButton = () => '<button type="button" class="menu-item" role="menuitem" data-act="theme">' +
+  icon(theme() === "dark" ? "sun" : "moon") + '<span>' + (theme() === "dark" ? "Use light mode" : "Use dark mode") + '</span></button>';
 let toastTimer;
 function notify(message) {
   toast.textContent = message;
@@ -70,15 +73,14 @@ function loginView() {
 
 function shell(content, title) {
   const nav = (page, label, glyph) => '<button type="button" class="' + (state.page === page || (state.page === "detail" && page === state.origin) ? "active" : "") +
-    '" data-act="' + page + '" aria-label="' + label + '">' + icon(glyph) + '<span>' + label + '</span></button>';
-  return '<div class="shell"><aside class="sidebar">' + brand + '<div class="nav-label">WORKSPACE</div><nav class="nav" aria-label="Workspace">' +
-    nav("dashboard", "Dashboard", "layout-dashboard") + nav("archive", "Archive", "archive") +
-    '</nav><div class="sidefoot"><div class="profile"><div class="avatar">' + esc(initials(state.account)) +
-    '</div><div>' + esc(state.account) + '<small>Administrator</small></div></div><button class="signout" data-act="logout">' + icon("log-out") +
-    ' Sign out</button></div></aside><div><header class="topbar"><div class="crumb"><span class="muted">Workspace</span><span>' + icon("chevron-right") +
-    '</span><strong>' + esc(title) + '</strong></div><div class="tools">' + themeButton() +
-    iconButton("logout", "Sign out", "log-out", "mobile-logout") + '<span class="avatar" title="' + esc(state.account) + '">' + esc(initials(state.account)) +
-    '</span></div></header><main class="workspace">' + content + '</main></div></div>';
+    '" role="menuitem" data-act="' + page + '">' + icon(glyph) + '<span>' + label + '</span></button>';
+  return '<div class="shell"><aside class="sidebar">' + brandIcon + '</aside><div><header class="topbar"><div class="crumb"><span class="muted">Workspace</span><span>' + icon("chevron-right") +
+    '</span><strong>' + esc(title) + '</strong></div><div class="tools"><div class="profile-menu-anchor"><button type="button" class="avatar-trigger" data-act="profile-menu" aria-label="Open account menu" aria-haspopup="menu" aria-expanded="' + state.menuOpen + '" aria-controls="profile-menu">' +
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="8" r="3.5" fill="currentColor" stroke="none"></circle><path d="M4.8 19.2a8 8 0 0 1 14.4 0A9.8 9.8 0 0 1 12 22a9.8 9.8 0 0 1-7.2-2.8Z" fill="currentColor" stroke="none"></path></svg></button>' +
+    '<div class="profile-menu" id="profile-menu" role="menu" aria-label="Account menu"' + (state.menuOpen ? "" : " hidden") + '>' +
+    '<div class="menu-account">' + esc(state.account) + '<small>Administrator</small></div>' +
+    nav("dashboard", "Client Dashboard", "layout-dashboard") + nav("archive", "Archive", "archive") + menuThemeButton() +
+    '<button type="button" class="menu-item" role="menuitem" data-act="logout">' + icon("log-out") + '<span>Sign out</span></button></div></div></div></header><main class="workspace">' + content + '</main></div></div>';
 }
 
 function metrics(clients) {
@@ -187,14 +189,10 @@ function entryList(client, type) {
   return '<section class="panel"><div class="panel-head"><h2>' + (type === "payments" ? "Payments" : "Expenses") + '</h2>' + button("add-entry", "Add entry", "plus", "primary") + '</div>' + content + '</section>';
 }
 function documentList() {
-  const docs = state.docs || [];
-  const rows = docs.map(doc => '<tr><td><a href="/api/documents/' + doc.id + '">' + esc(doc.name) + '</a></td><td>' + Math.max(1, Math.round(doc.size / 1024)) +
-    ' KB</td><td><button class="iconbtn" data-act="remove-doc" data-index="' + doc.id + '" aria-label="Remove document">' +
-    icon("trash-2") + '</button></td></tr>').join("");
-  return '<section class="panel"><div class="panel-head"><div><h2>Documents</h2><p class="sub">Upload files up to 3 MB each.</p></div>' +
-    button("upload", "Upload document", "upload", "primary") + '</div>' +
-    (docs.length ? '<div class="table-scroll"><table><thead><tr><th>Document</th><th>Size</th><th>Actions</th></tr></thead><tbody>' +
-      rows + '</tbody></table></div>' : '<div class="empty">No documents uploaded.</div>') + '</section>';
+  const collected = current().collectedDocuments || [];
+  return '<section class="panel"><div class="panel-head"><div><h2>Documents</h2><p class="sub">Tick each document once it has been collected.</p></div></div>' +
+    '<ul class="document-checklist">' + state.session.documents.map(name => '<li><label><input type="checkbox" data-document="' + esc(name) + '"' +
+      (collected.includes(name) ? " checked" : "") + '><span>' + esc(name) + '</span></label></li>').join("") + '</ul></section>';
 }
 function detailView() {
   const client = current();
@@ -233,6 +231,15 @@ function render() {
     shell(listView(), state.page === "archive" ? "Archive" : "Dashboard");
   repaint();
 }
+function setMenuOpen(open) {
+  state.menuOpen = open;
+  const trigger = document.querySelector('[data-act="profile-menu"]');
+  const menu = document.querySelector("#profile-menu");
+  if (trigger && menu) {
+    trigger.setAttribute("aria-expanded", String(open));
+    menu.hidden = !open;
+  }
+}
 
 async function navigate() {
   if (!state.account) return;
@@ -243,7 +250,6 @@ async function navigate() {
     state.origin = current()?.archived ? "archive" : "dashboard";
     state.page = "detail";
     state.tab = "overview";
-    state.docs = [];
   } else {
     state.page = hash === "archive" ? "archive" : "dashboard";
   }
@@ -261,7 +267,10 @@ function switchTheme() {
   document.documentElement.dataset.theme = theme() === "dark" ? "light" : "dark";
   localStorage.setItem("disun-theme", theme());
   const previous = document.querySelector('[data-act="theme"]');
-  previous.outerHTML = themeButton();
+  if (previous.classList.contains("menu-item")) {
+    previous.innerHTML = icon(theme() === "dark" ? "sun" : "moon") + '<span>' +
+      (theme() === "dark" ? "Use light mode" : "Use dark mode") + '</span>';
+  } else previous.outerHTML = themeButton();
   repaint();
   document.querySelector('[data-act="theme"]').focus();
 }
@@ -357,28 +366,6 @@ function editEntry(client, index) {
 function confirmChange(title, explanation, action, label) {
   openModal(title, '<p class="note wide">' + esc(explanation) + '</p>', action, label);
 }
-async function refreshDocs(id) {
-  const docs = await api("/clients/" + id + "/documents");
-  if (id === state.id) state.docs = docs;
-}
-function uploadDocument(client) {
-  openModal("Upload document", '<label class="wide"><span>File (up to 3 MB)</span><input type="file" name="file" class="text-input" required></label>',
-    async data => {
-      const file = data.get("file");
-      if (!file.size || file.size > 3 * 1024 * 1024) throw new Error("Select a file of up to 3 MB.");
-      const encoded = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(",")[1]);
-        reader.onerror = () => reject(new Error("The file could not be read."));
-        reader.readAsDataURL(file);
-      });
-      await api("/clients/" + client.id + "/documents", "POST", {name:file.name, data:encoded});
-      await refreshDocs(client.id);
-      storeClient(await api("/clients/" + client.id));
-      notify("Document uploaded.");
-    }, "Upload");
-}
-
 document.addEventListener("input", event => {
   const field = event.target.dataset.filter;
   if (!field) return;
@@ -395,8 +382,33 @@ document.addEventListener("submit", event => {
     await navigate();
   });
 });
+document.addEventListener("change", async event => {
+  const checkbox = event.target.closest("[data-document]");
+  if (!checkbox) return;
+  const client = current();
+  if (!client) return;
+  const collected = new Set(client.collectedDocuments || []);
+  if (checkbox.checked) collected.add(checkbox.dataset.document);
+  else collected.delete(checkbox.dataset.document);
+  document.querySelectorAll("[data-document]").forEach(field => { field.disabled = true; });
+  try {
+    storeClient(await saveClient({...client, collectedDocuments: [...collected]}));
+    render();
+    notify("Document checklist updated.");
+  } catch (error) {
+    render();
+    notify(error.message);
+  }
+});
 window.addEventListener("hashchange", navigate);
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && state.menuOpen) {
+    setMenuOpen(false);
+    document.querySelector('[data-act="profile-menu"]').focus();
+  }
+});
 document.addEventListener("click", async event => {
+  if (state.menuOpen && !event.target.closest(".profile-menu-anchor")) setMenuOpen(false);
   const control = event.target.closest("[data-act]");
   if (!control) {
     const row = event.target.closest("tr[data-client]");
@@ -407,7 +419,10 @@ document.addEventListener("click", async event => {
   const client = current();
   const index = Number(control.dataset.index);
   try {
-    if (action === "theme") switchTheme();
+    if (action === "profile-menu") {
+      setMenuOpen(!state.menuOpen);
+      if (state.menuOpen) document.querySelector('#profile-menu [role="menuitem"]').focus();
+    } else if (action === "theme") switchTheme();
     else if (action === "password") {
       const field = document.querySelector("#password");
       field.type = field.type === "password" ? "text" : "password";
@@ -421,12 +436,14 @@ document.addEventListener("click", async event => {
       render();
       document.querySelector(state.otherAdmin ? '[name="username"]' : "#password").focus();
     } else if (action === "logout") {
+      setMenuOpen(false);
       await api("/logout", "POST", {});
       state.account = null;
       state.clients = [];
       history.replaceState(null, "", "/");
       render();
     } else if (["dashboard", "archive"].includes(action)) {
+      setMenuOpen(false);
       if (state.page !== action) {
         Object.assign(filters, {search:"", stage:"", status:"", capacity:"", mode:"", sort:"updated"});
         location.hash = action;
@@ -449,7 +466,6 @@ document.addEventListener("click", async event => {
         notify(client.archived ? "Client restored." : "Client archived.");
       }, verb);
     } else if (action === "tab") {
-      if (control.dataset.tab === "documents") await refreshDocs(client.id);
       if (state.page === "detail" && state.id === client.id) {
         state.tab = control.dataset.tab;
         render();
@@ -463,14 +479,6 @@ document.addEventListener("click", async event => {
         await saveClient({...client, [type]:client[type].filter((_, entryIndex) => entryIndex !== index)});
         notify("Entry removed.");
       }, "Remove entry");
-    } else if (action === "upload") uploadDocument(client);
-    else if (action === "remove-doc") {
-      confirmChange("Remove document", "Permanently remove this file from the client record?", async () => {
-        await api("/documents/" + index, "DELETE", {});
-        await refreshDocs(client.id);
-        storeClient(await api("/clients/" + client.id));
-        notify("Document removed.");
-      }, "Remove document");
     }
   } catch (error) {
     notify(error.message);

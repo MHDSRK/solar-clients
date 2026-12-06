@@ -8,3 +8,21 @@
 @media(min-width:1050px){.shell{display:grid;grid-template-columns:218px minmax(0,1fr)}.sidebar{position:sticky;top:0;height:100dvh;flex-direction:column;align-items:stretch;padding:22px 14px 14px;gap:0;background:var(--side)}.sidebar .brand{margin-left:8px}.nav{margin:0;flex-direction:column}.nav button,.signout{padding:10px 11px;text-align:left;width:100%}.nav-label{display:block;font-size:9px;letter-spacing:.13em;color:#9bb9aa;font-weight:700;margin:38px 10px 9px}.sidefoot{display:block;margin-top:auto;background:var(--side-bottom);padding:9px;border-radius:10px}.profile{display:flex;gap:8px;align-items:center;padding:6px 4px 10px;font-size:12px}.profile small{display:block;margin-top:3px;color:#a8c1b5;font-size:10px}.topbar{height:58px;padding:0 29px}.workspace{padding:25px 29px 80px}.overview{gap:12px}.stat{padding:13px 15px}.stat-top{font-size:12px}.mobile-logout{display:none}.heading{margin-bottom:19px}.panel-head{padding:16px 17px}.filters{padding-left:17px;padding-right:17px}}
 @media(min-width:1400px){.shell{grid-template-columns:230px minmax(0,1fr)}.workspace{padding-left:34px;padding-right:34px}th,td{padding:12px 13px}.stat{padding:14px 16px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;scroll-behavior:auto!important}}
+.sidebar .brand{justify-content:center;margin:0}
+.profile-menu-anchor{position:relative}
+.avatar-trigger{display:grid;place-items:center;width:37px;height:37px;padding:0;border:1px solid var(--line);border-radius:50%;background:var(--paper);color:var(--ink)}
+.avatar-trigger:hover,.avatar-trigger[aria-expanded=true]{background:var(--soft);border-color:var(--muted)}
+.avatar-trigger svg{width:24px;height:24px}
+.profile-menu{position:absolute;z-index:5;right:0;top:calc(100% + 8px);width:230px;padding:6px;border:1px solid var(--line);border-radius:10px;background:var(--paper);box-shadow:0 10px 28px #132e2026}
+.profile-menu[hidden]{display:none}
+.menu-account{padding:9px 10px 11px;font-weight:650;overflow-wrap:anywhere}
+.menu-account small{display:block;margin-top:3px;color:var(--muted);font-size:11px;font-weight:450}
+.menu-item{display:flex;align-items:center;gap:10px;width:100%;min-height:39px;padding:8px 10px;border:0;border-radius:7px;background:transparent;color:var(--ink);text-align:left;font-weight:550}
+.menu-item:hover,.menu-item.active{background:var(--soft);color:var(--green)}
+.menu-item svg{width:17px;height:17px}
+.document-checklist{list-style:none;padding:4px 16px 16px;margin:0}
+.document-checklist li+li{border-top:1px solid var(--line)}
+.document-checklist label{display:flex;align-items:center;gap:11px;min-height:45px;padding:8px 2px;font-size:13px;font-weight:500;cursor:pointer}
+.document-checklist input{width:17px;height:17px;margin:0;accent-color:var(--green);flex:none}
+@media(min-width:1050px){.shell{grid-template-columns:72px minmax(0,1fr)}.sidebar{align-items:center;padding:22px 10px 14px}.sidebar .brand{margin:0}}
+@media(min-width:1400px){.shell{grid-template-columns:72px minmax(0,1fr)}}
