@@ -31,24 +31,40 @@
   .table-scroll.mobile-cards table,.table-scroll.mobile-cards tbody{display:block}
   .mobile-cards table{white-space:normal}
   .mobile-cards thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
-  .mobile-cards tr[data-client]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:auto auto;gap:24px 12px;padding:22px 24px;border-top:1px solid var(--line);white-space:normal}
-  .mobile-cards tr[data-client] td{display:block;min-width:0;padding:0;border:0;white-space:normal}
+  .mobile-cards tr[data-client]{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(42px,.65fr) minmax(0,1.1fr);grid-template-rows:auto auto;gap:20px 8px;padding:17px 14px;border-top:1px solid var(--line);white-space:nowrap}
+  .mobile-cards tr[data-client] td{display:block;min-width:0;padding:0;border:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .mobile-cards tr[data-client] td:before{display:block;margin:0 0 4px;color:var(--muted);font-size:12px;content:attr(data-label)}
   .mobile-cards tr[data-client] td:nth-child(1){grid-column:1/3;grid-row:1;align-self:center}
-  .mobile-cards tr[data-client] td:nth-child(2){grid-column:1;grid-row:2;font-size:18px}
-  .mobile-cards tr[data-client] td:nth-child(3){grid-column:2;grid-row:2;font-size:18px}
+  .mobile-cards tr[data-client] td:nth-child(2){grid-column:1;grid-row:2;font-size:14px}
+  .mobile-cards tr[data-client] td:nth-child(3){grid-column:2;grid-row:2;font-size:14px}
   .mobile-cards tr[data-client] td:nth-child(4){grid-column:3;grid-row:1;display:flex;align-items:center;justify-content:flex-end}
   .mobile-cards tr[data-client] td:nth-child(5){grid-column:3;grid-row:2;display:flex;align-items:center;justify-content:flex-end}
   .mobile-cards tr[data-client] td:nth-child(6),.mobile-cards tr[data-client] td:nth-child(7),.mobile-cards tr[data-client] td:nth-child(8){display:none}
   .mobile-cards tr[data-client] td:nth-child(1):before,.mobile-cards tr[data-client] td:nth-child(2):before,.mobile-cards tr[data-client] td:nth-child(3):before,.mobile-cards tr[data-client] td:nth-child(4):before,.mobile-cards tr[data-client] td:nth-child(5):before{display:none}
-  .mobile-cards .client-name{max-width:100%;font-size:18px;overflow-wrap:anywhere}
+  .mobile-cards .client-name{display:block;max-width:100%;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .mobile-cards .client-avatar{display:none}
-  .mobile-cards tr[data-client] td:nth-child(4) .badge,.mobile-cards tr[data-client] td:nth-child(5) .badge{max-width:100%;padding:8px 10px;font-size:13px;white-space:normal;text-align:center;justify-content:center}
-  .mobile-cards tr[data-client] td:nth-child(5) .badge{padding:7px 10px}
+  .mobile-cards tr[data-client] td:nth-child(4) .badge,.mobile-cards tr[data-client] td:nth-child(5) .badge{width:100%;max-width:100%;min-width:0;padding:6px;font-size:11px;white-space:nowrap;text-align:center;justify-content:center;overflow:hidden}
+  .mobile-cards .badge-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .panel>.demo{margin:0 16px 14px}
+  input,select,textarea,.picker{font-size:16px}
+}
+@media(max-width:420px){
+  .mobile-cards tr[data-client]{grid-template-columns:minmax(0,1.2fr) minmax(42px,.65fr) minmax(0,1.1fr);gap:20px 8px;padding:17px 14px}
 }
 .document-groups{padding:0 16px 8px}
 .document-group{padding:14px 0}
 .document-group+.document-group{border-top:1px solid var(--line)}
 .document-group h3{margin:0 0 6px;font-size:14px}
 .document-group .document-checklist{padding:0}
+.panel.filterable{overflow:visible}
+.filter-menu-wrap{position:relative;flex:0 0 auto}
+.filter-panel{position:absolute;z-index:4;top:calc(100% + 8px);right:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:min(340px,calc(100vw - 32px));padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--paper);box-shadow:0 10px 28px #132e2026}
+.filter-panel[hidden]{display:none}
+.filter-panel .picker{width:100%}
+.filter-panel .btn{grid-column:1/-1}
+@media(max-width:760px){
+  .filters{flex-wrap:nowrap;align-items:center}
+  .search{flex:1 1 auto}
+  .filter-menu-wrap{flex:none}
+  .filter-panel{width:min(340px,calc(100vw - 28px))}
+}

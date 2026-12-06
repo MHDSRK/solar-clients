@@ -4,7 +4,7 @@ const app = document.querySelector("#app");
 const dialog = document.querySelector("#editor");
 const toast = document.querySelector("#toast");
 const filters = { search: "", stage: "", status: "", capacity: "", mode: "", sort: "entered" };
-const state = { clients: [], account: null, session: null, page: "dashboard", tab: "overview", more: false, otherAdmin: false, menuOpen: false };
+const state = { clients: [], account: null, session: null, page: "home", tab: "overview", more: false, otherAdmin: false, menuOpen: false };
 const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2, minimumFractionDigits: 0 });
 const money = paise => currency.format(paise / 100);
 const dateLabel = date => date ? date.slice(0, 10).split("-").reverse().join("/") : "—";
@@ -12,11 +12,11 @@ const initials = name => name.split(/\s+/).slice(0, 2).map(word => word[0]).join
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]);
 const icon = name => '<i data-lucide="' + name + '" aria-hidden="true"></i>';
 const brand = '<div class="brand"><div class="logo">' + icon("sun") + '</div><div>DISUN<small>ENERGY</small></div></div>';
-const brandIcon = '<div class="brand"><button type="button" class="logo" data-act="dashboard" aria-label="Home" title="Home">' + icon("sun") + '</button></div>';
+const brandIcon = '<div class="brand"><button type="button" class="logo" data-act="home" aria-label="Home" title="Home">' + icon("sun") + '</button></div>';
 const repaint = () => window.lucide?.createIcons();
 const button = (action, label, glyph, extra = "") => '<button type="button" class="btn ' + extra + '" data-act="' + action + '">' + (glyph ? icon(glyph) : "") + esc(label) + '</button>';
 const iconButton = (action, label, glyph, extra = "") => '<button type="button" class="iconbtn ' + extra + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(glyph) + '</button>';
-const badge = (label, color) => '<span class="badge ' + color + '">' + esc(label) + '</span>';
+const badge = (label, color) => '<span class="badge ' + color + '"><span class="badge-label">' + esc(label) + '</span></span>';
 const statuses = ["Paid", "Partially Paid", "Unpaid", "No Contract"];
 const stageColors = ["neutral", "amber", "mint", "violet", "blue", "mint", "violet", "blue", "amber", "blue", "mint", "violet", "blue", "mint", "mint", "violet", "mint", "amber", "rose"];
 const totals = client => {
@@ -84,6 +84,30 @@ function shell(content, title) {
     '<button type="button" class="menu-item" role="menuitem" data-act="logout">' + icon("log-out") + '<span>Sign out</span></button></div></div></div></header><main class="workspace">' + content + '</main></div></div>';
 }
 
+function metrics(clients) {
+  const summary = clients.reduce((out, client) => {
+    const amounts = totals(client);
+    out.contract += client.contract;
+    for (const key of ["paid", "outstanding", "spent", "net"]) out[key] += amounts[key];
+    if (client.stage === "Project Completed") out.completed++;
+    if (!client.archived && !["Project Completed", "On Hold", "Cancelled"].includes(client.stage)) out.active++;
+    return out;
+  }, { contract: 0, paid: 0, outstanding: 0, spent: 0, net: 0, completed: 0, active: 0 });
+  const stats = [
+    ["Total clients", clients.length, "users", "Includes archived clients"],
+    ["Active projects", summary.active, "activity", "Currently underway"],
+    ["Completed projects", summary.completed, "circle-check", "Projects closed"],
+    ["Total contract value", money(summary.contract), "file-text", "Agreed project value"],
+    ["Payments received", money(summary.paid), "wallet", "Collected to date"],
+    ["Outstanding payments", money(summary.outstanding), "clock-3", "Remaining to collect"],
+    ["Total expenses", money(summary.spent), "receipt", "Recorded project costs"],
+    ["Net profit / loss", money(summary.net), "trending-up", "Payments less expenses"]
+  ];
+  return '<section class="overview" aria-label="Dashboard summary">' + stats.map(([label, value, glyph, note], index) =>
+    '<article class="stat ' + (index === 7 ? "hero" : "") + '"><div class="stat-top"><span>' + esc(label) + '</span><span class="stat-icon">' +
+    icon(glyph) + '</span></div><div class="stat-value">' + esc(value) + '</div><div class="stat-note">' + esc(note) + '</div></article>').join("") + '</section>';
+}
+
 function filteredClients() {
   const query = filters.search.trim().toLocaleLowerCase("en-IN");
   const archive = state.page === "archive";
@@ -128,26 +152,32 @@ function listView() {
   const select = (key, label, choices) => '<select class="picker" data-filter="' + key + '" aria-label="' + label + '">' + options(choices, filters[key]) + '</select>';
   const heading = archive ? '<div class="heading"><div><h1>Archived clients</h1><p class="sub">Review and restore archived client records.</p></div>' +
     '<div class="heading-actions"><a href="/api/export" class="btn">' + icon("download") + ' Export CSV</a></div></div>' : "";
-  const actions = archive ? "" : '<div class="heading-actions"><a href="/api/export" class="btn">' + icon("download") + ' Export CSV</a>' +
-    button("new-client", "Add client", "plus", "primary") + '</div>';
-  return heading +
-    '<section class="panel" aria-label="Client directory"><div class="panel-head"><div><h2>' + (archive ? "Archive" : "Client directory") +
-    ' <span class="count">' + clients.length + '</span></h2><p class="sub">' +
-    (archive ? "Search previously archived projects." : "Find and manage your solar clients.") + '</p></div>' + actions + '</div>' +
-    (state.session.preview ? '<p class="demo">Preview workspace · Fictional client records</p>' : "") +
-    '<div class="filters"><label class="search">' + icon("search") +
-    '<input type="search" aria-label="Search by name, place, phone or consumer number" data-filter="search" placeholder="Search clients…" value="' + esc(filters.search) + '"></label><div class="filter-pair">' +
+  const filterPanel = '<div id="client-filter-panel" class="filter-panel" role="group" aria-label="Client filters"' +
+    (state.more ? "" : " hidden") + '>' +
     select("stage", "Work stage", [["", "All stages"], ...state.session.stages]) +
     select("status", "Payment status", [["", "All payments"], ...statuses.map((status, index) => [index, status])]) +
-    '</div>' + select("sort", "Sort clients", [["entered", "Order entered"], ["updated", "Last updated"], ["created", "Newest created"], ["name", "Name A–Z"], ["outstanding", "Highest outstanding"]]) +
-    '<button type="button" class="iconbtn" aria-label="More filters" title="More filters" aria-expanded="' + state.more + '" data-act="more">' + icon("sliders-horizontal") + '</button>' +
-    '<div class="toolbar-secondary"' + (state.more ? "" : " hidden") + '>' +
+    select("sort", "Sort clients", [["entered", "Order entered"], ["updated", "Last updated"], ["created", "Newest created"], ["name", "Name A–Z"], ["outstanding", "Highest outstanding"]]) +
     select("capacity", "Plant capacity", [["", "All capacities"], ...capacities.map(capacity => [capacity, capacity / 1000 + " kW"])]) +
-    select("mode", "Payment mode", [["", "All payment modes"], ...state.session.modes]) + button("reset", "Clear filters") + '</div></div>' +
+    select("mode", "Payment mode", [["", "All payment modes"], ...state.session.modes]) +
+    button("reset", "Clear filters") + '</div>';
+  return heading +
+    '<section class="panel filterable" aria-label="Client directory"><div class="panel-head"><div><h2>' + (archive ? "Archive" : "Client directory") +
+    ' <span class="count">' + clients.length + '</span></h2><p class="sub">' +
+    (archive ? "Search previously archived projects." : "Find and manage your solar clients.") + '</p></div></div>' +
+    (state.session.preview ? '<p class="demo">Preview workspace · Fictional client records</p>' : "") +
+    '<div class="filters"><label class="search">' + icon("search") +
+    '<input type="search" aria-label="Search by name, place, phone or consumer number" data-filter="search" placeholder="Search clients…" value="' + esc(filters.search) + '"></label>' +
+    '<div class="filter-menu-wrap">' + '<button type="button" class="iconbtn" aria-label="More filters" title="More filters" aria-expanded="' + state.more +
+    '" aria-controls="client-filter-panel" data-act="more">' + icon("sliders-horizontal") + '</button>' + filterPanel + '</div></div>' +
     '<div class="table-scroll mobile-cards"><table><thead><tr>' + listHead.map(label => '<th scope="col">' + label + '</th>').join("") +
     '<th scope="col" aria-label="Open"></th></tr></thead><tbody id="list-rows">' + listRows(rows) +
     '</tbody></table></div><div class="table-foot"><span id="row-count">' + rows.length + ' of ' + clients.length + ' clients</span></div></section>' +
     (archive ? "" : '<button type="button" class="fab" data-act="new-client" aria-label="Add client">' + icon("plus") + '</button>');
+}
+
+function dashboardView() {
+  return '<div class="heading"><div><h1>Client dashboard</h1><p class="sub">Track solar projects, client payments, and installation progress.</p></div></div>' +
+    (state.session.preview ? '<p class="demo">Preview workspace · Fictional client records</p>' : "") + metrics(state.clients);
 }
 
 function detailPairs(pairs) {
@@ -177,7 +207,7 @@ function documentList() {
 }
 function detailView() {
   const client = current();
-  if (!client) return '<div class="empty"><p>Client record unavailable.</p><p><a href="#dashboard">Return to dashboard</a></p></div>';
+  if (!client) return '<div class="empty"><p>Client record unavailable.</p><p><a href="#home">Return to client directory</a></p></div>';
   const amounts = totals(client);
   const stageIndex = state.session.stages.indexOf(client.stage);
   const progress = Math.round(Math.min(16, stageIndex) / 16 * 100);
@@ -195,7 +225,7 @@ function detailView() {
   } else {
     content = entryList(client, state.tab);
   }
-  return '<a class="detail-link" href="#' + state.origin + '">' + icon("arrow-left") + (state.origin === "archive" ? "Back to archive" : "Back to dashboard") +
+  return '<a class="detail-link" href="#' + state.origin + '">' + icon("arrow-left") + (state.origin === "archive" ? "Back to archive" : "Back to client directory") +
     '</a><div class="heading"><div><h1>' + esc(client.name) + '</h1><p class="sub">' + esc(client.place) + ' · ' + (client.capacity / 1000) +
     ' kW' + (client.archived ? ' · Archived' : '') + '</p></div><div class="heading-actions">' + button("toggle-archive", client.archived ? "Restore client" : "Archive client", "archive") +
     button("edit-client", "Edit client", "pencil", "primary") + '</div></div><section class="panel detail-summary"><div class="heading-actions">' +
@@ -209,6 +239,7 @@ function detailView() {
 function render() {
   app.innerHTML = !state.account ? loginView() :
     state.page === "detail" ? shell(detailView(), "Client details") :
+    state.page === "dashboard" ? shell(dashboardView(), "Client dashboard") :
     shell(listView(), state.page === "archive" ? "Archive" : "Client directory");
   repaint();
 }
@@ -222,18 +253,29 @@ function setMenuOpen(open) {
   }
 }
 
+function setFilterMenuOpen(open) {
+  state.more = open;
+  const trigger = document.querySelector('[data-act="more"]');
+  const panel = document.querySelector("#client-filter-panel");
+  if (trigger && panel) {
+    trigger.setAttribute("aria-expanded", String(open));
+    panel.hidden = !open;
+  }
+}
+
 async function navigate() {
   if (!state.account) return;
   const hash = location.hash.slice(1);
   const match = /^client-(\d+)$/.exec(hash);
   if (match) {
     state.id = Number(match[1]);
-    state.origin = current()?.archived ? "archive" : "dashboard";
+    state.origin = current()?.archived ? "archive" : "home";
     state.page = "detail";
     state.tab = "overview";
   } else {
-    state.page = hash === "archive" ? "archive" : "dashboard";
+    state.page = hash === "archive" ? "archive" : hash === "dashboard" ? "dashboard" : "home";
   }
+  state.more = false;
   render();
   window.scrollTo(0, 0);
 }
@@ -383,13 +425,18 @@ document.addEventListener("change", async event => {
 });
 window.addEventListener("hashchange", navigate);
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && state.menuOpen) {
+  if (event.key !== "Escape") return;
+  if (state.menuOpen) {
     setMenuOpen(false);
     document.querySelector('[data-act="profile-menu"]').focus();
+  } else if (state.more) {
+    setFilterMenuOpen(false);
+    document.querySelector('[data-act="more"]')?.focus();
   }
 });
 document.addEventListener("click", async event => {
   if (state.menuOpen && !event.target.closest(".profile-menu-anchor")) setMenuOpen(false);
+  if (state.more && !event.target.closest(".filter-menu-wrap")) setFilterMenuOpen(false);
   const control = event.target.closest("[data-act]");
   if (!control) {
     const row = event.target.closest("tr[data-client]");
@@ -423,18 +470,18 @@ document.addEventListener("click", async event => {
       state.clients = [];
       history.replaceState(null, "", "/");
       render();
-    } else if (["dashboard", "archive"].includes(action)) {
+    } else if (["home", "dashboard", "archive"].includes(action)) {
       setMenuOpen(false);
-      if (state.page !== action) {
+      if (state.page !== action || location.hash !== "#" + action) {
         Object.assign(filters, {search:"", stage:"", status:"", capacity:"", mode:"", sort:"entered"});
+        state.more = false;
         location.hash = action;
       }
     } else if (action === "more") {
-      state.more = !state.more;
-      control.setAttribute("aria-expanded", state.more);
-      document.querySelector(".toolbar-secondary").hidden = !state.more;
+      setFilterMenuOpen(!state.more);
     } else if (action === "reset") {
       Object.assign(filters, {search:"", stage:"", status:"", capacity:"", mode:"", sort:"entered"});
+      state.more = false;
       render();
     } else if (action === "new-client") editClient();
     else if (action === "edit-client") editClient(client);
@@ -443,7 +490,7 @@ document.addEventListener("click", async event => {
       const verb = client.archived ? "Restore" : "Archive";
       confirmChange(verb + " client", verb + " " + client.name + "?", async () => {
         await saveClient({...client, archived:!client.archived});
-        state.origin = client.archived ? "dashboard" : "archive";
+        state.origin = client.archived ? "home" : "archive";
         notify(client.archived ? "Client restored." : "Client archived.");
       }, verb);
     } else if (action === "tab") {
