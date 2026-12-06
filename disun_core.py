@@ -22,11 +22,9 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent
 DATABASE_URL = os.environ.get("DATABASE_URL")
-STAGES = ["New Client", "Documents Pending", "Documentation Completed", "Loan Processing",
-          "KSEB Application", "Feasibility Approved", "Material Ordered", "Material Delivered",
-          "Installation Scheduled", "Installation in Progress", "Installation Completed",
-          "Completion Documents Submitted", "KSEB Inspection", "Net Meter Installed",
-          "Plant Commissioned", "Subsidy Processing", "Project Completed", "On Hold", "Cancelled"]
+STAGES = ["New Client", "Docs Collected", "Loan Applied", "Feasibility Booked",
+          "Material Ordered", "Material Delivered", "in Progress", "Installed",
+          "Docs Submitted", "Inspection", "Meter Installed", "Finished"]
 MODES = ["Cash", "Bank Transfer", "UPI", "Cheque", "Loan", "Other"]
 DOCUMENT_SECTIONS = [
     ("MNRE Registration", ["Aadhaar card", "PAN card", "Latest electricity bill",
@@ -82,7 +80,7 @@ def add_admin(username, password):
 def now():
     return datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(timespec="seconds")
 
-def clean(data):
+def clean(data, existing_stage=None):
     if not isinstance(data, dict):
         raise ValueError("Invalid client data.")
     body = {}
@@ -95,7 +93,7 @@ def clean(data):
         raise ValueError("Client name and place are required.")
     for key, options in [("stage", STAGES), ("mode", MODES)]:
         body[key] = data.get(key, options[0])
-        if body[key] not in options:
+        if body[key] not in options and not (key == "stage" and body[key] == existing_stage):
             raise ValueError("Select a valid " + key + ".")
     body["archived"] = data.get("archived") is True
     collected = data.get("collectedDocuments", [])
@@ -311,8 +309,9 @@ class Handler(BaseHTTPRequestHandler):
             if not documents and method == "GET":
                 return self.send(200, client(row))
             if not documents and method == "PUT":
+                existing_stage = json.loads(row["body"]).get("stage")
                 change = db.execute("UPDATE clients SET body=%s,rev=rev+1,updated=%s WHERE id=%s AND rev=%s",
-                                    (json.dumps(clean(data)), now(), client_id, data.get("rev")))
+                                    (json.dumps(clean(data, existing_stage)), now(), client_id, data.get("rev")))
                 if not change.rowcount:
                     return self.error(409, "This client changed in another session. Refresh and try again.")
                 row = db.execute("SELECT * FROM clients WHERE id=%s", (client_id,)).fetchone()

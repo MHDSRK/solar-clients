@@ -18,7 +18,14 @@ const button = (action, label, glyph, extra = "") => '<button type="button" clas
 const iconButton = (action, label, glyph, extra = "") => '<button type="button" class="iconbtn ' + extra + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(glyph) + '</button>';
 const badge = (label, color) => '<span class="badge ' + color + '"><span class="badge-label">' + esc(label) + '</span></span>';
 const statuses = ["Paid", "Partially Paid", "Unpaid", "No Contract"];
-const stageColors = ["neutral", "amber", "mint", "violet", "blue", "mint", "violet", "blue", "amber", "blue", "mint", "violet", "blue", "mint", "mint", "violet", "mint", "amber", "rose"];
+const stageColors = ["neutral", "mint", "violet", "blue", "amber", "blue", "blue", "mint", "violet", "amber", "mint", "mint"];
+const legacyStageProgress = new Map([
+  ["Documents Pending", 0], ["Documentation Completed", 1], ["Loan Processing", 2],
+  ["KSEB Application", 3], ["Feasibility Approved", 3], ["Installation Scheduled", 6],
+  ["Installation in Progress", 6], ["Installation Completed", 7], ["Completion Documents Submitted", 8],
+  ["KSEB Inspection", 9], ["Net Meter Installed", 10], ["Plant Commissioned", 11],
+  ["Subsidy Processing", 11], ["Project Completed", 11], ["On Hold", -1], ["Cancelled", -1]
+]);
 const totals = client => {
   const paid = client.payments.reduce((sum, entry) => sum + entry.amount, 0);
   const spent = client.expenses.reduce((sum, entry) => sum + entry.amount, 0);
@@ -89,8 +96,8 @@ function metrics(clients) {
     const amounts = totals(client);
     out.contract += client.contract;
     for (const key of ["paid", "outstanding", "spent", "net"]) out[key] += amounts[key];
-    if (client.stage === "Project Completed") out.completed++;
-    if (!client.archived && !["Project Completed", "On Hold", "Cancelled"].includes(client.stage)) out.active++;
+    if (["Finished", "Project Completed"].includes(client.stage)) out.completed++;
+    if (!client.archived && !["Finished", "Project Completed", "On Hold", "Cancelled"].includes(client.stage)) out.active++;
     return out;
   }, { contract: 0, paid: 0, outstanding: 0, spent: 0, net: 0, completed: 0, active: 0 });
   const stats = [
@@ -149,12 +156,13 @@ function listView() {
   const clients = state.clients.filter(client => client.archived === archive);
   const rows = filteredClients();
   const capacities = [...new Set(clients.map(client => client.capacity))].sort((a, b) => a - b);
+  const stages = [...new Set([...state.session.stages, ...clients.map(client => client.stage)])];
   const select = (key, label, choices) => '<select class="picker" data-filter="' + key + '" aria-label="' + label + '">' + options(choices, filters[key]) + '</select>';
   const heading = archive ? '<div class="heading"><div><h1>Archived clients</h1><p class="sub">Review and restore archived client records.</p></div>' +
     '<div class="heading-actions"><a href="/api/export" class="btn">' + icon("download") + ' Export CSV</a></div></div>' : "";
   const filterPanel = '<div id="client-filter-panel" class="filter-panel" role="group" aria-label="Client filters"' +
     (state.more ? "" : " hidden") + '>' +
-    select("stage", "Work stage", [["", "All stages"], ...state.session.stages]) +
+    select("stage", "Work stage", [["", "All stages"], ...stages]) +
     select("status", "Payment status", [["", "All payments"], ...statuses.map((status, index) => [index, status])]) +
     select("sort", "Sort clients", [["entered", "Order entered"], ["updated", "Last updated"], ["created", "Newest created"], ["name", "Name A–Z"], ["outstanding", "Highest outstanding"]]) +
     select("capacity", "Plant capacity", [["", "All capacities"], ...capacities.map(capacity => [capacity, capacity / 1000 + " kW"])]) +
@@ -210,8 +218,9 @@ function detailView() {
   if (!client) return '<div class="empty"><p>Client record unavailable.</p><p><a href="#home">Return to client directory</a></p></div>';
   const amounts = totals(client);
   const stageIndex = state.session.stages.indexOf(client.stage);
-  const progress = Math.round(Math.min(16, stageIndex) / 16 * 100);
-  const paused = stageIndex > 16;
+  const progressIndex = stageIndex >= 0 ? stageIndex : legacyStageProgress.get(client.stage);
+  const paused = !Number.isInteger(progressIndex) || progressIndex < 0;
+  const progress = paused ? 0 : Math.round(progressIndex / (state.session.stages.length - 1) * 100);
   let content;
   if (state.tab === "overview") {
     content = '<div class="detail-grid">' +
@@ -347,13 +356,14 @@ async function saveClient(data) {
 }
 function editClient(client) {
   const c = client || {};
+  const stageOptions = state.session.stages.includes(c.stage) || !c.stage ? state.session.stages : [c.stage, ...state.session.stages];
   const fields = input("Client name", "name", c.name, "required maxlength=180") +
     input("Place", "place", c.place, "required maxlength=180") +
     input("Phone", "phone", c.phone, "maxlength=180", "tel") + input("Consumer number", "consumer", c.consumer, "maxlength=180") +
     input("Email", "email", c.email, "maxlength=180", "email") + input("Address", "address", c.address, "maxlength=4000") +
     input("Plant capacity (kW)", "capacity", c.capacity === undefined ? "" : c.capacity / 1000, 'min="0" max="10000" step="0.001"', "number") +
     input("Contract value (₹)", "contract", c.contract === undefined ? "" : c.contract / 100, 'min="0" max="100000000000" step="0.01"', "number") +
-    selectField("Work stage", "stage", state.session.stages, c.stage || state.session.stages[0]) +
+    selectField("Work stage", "stage", stageOptions, c.stage || state.session.stages[0]) +
     selectField("Payment mode", "mode", state.session.modes, c.mode || "Bank Transfer") +
     input("Panel specifications", "panel", c.panel, "maxlength=180") + input("Inverter specifications", "inverter", c.inverter, "maxlength=180") +
     '<label class="wide"><span>Notes</span><textarea class="text-input" name="notes" rows="3" maxlength="4000">' + esc(c.notes) + '</textarea></label>';
