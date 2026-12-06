@@ -87,17 +87,11 @@
 [data-theme=dark] .progress{accent-color:#4382ff}
 [data-theme=dark] .mint{background:#19384e;color:#a4e7ff}
 [data-theme=dark] .blue{background:#27375e;color:#b6ceff}
-.progress{appearance:none;overflow:hidden;border:0;border-radius:999px;background:var(--soft)}
-.progress::-webkit-progress-bar{border-radius:999px;background:var(--soft)}
-.progress::-webkit-progress-value{border-radius:999px;background:linear-gradient(90deg,#f04438 0%,#ff8b26 30%,#ffd93d 56%,#9fcb3d 78%,#32a663 100%)}
-.progress::-moz-progress-bar{border-radius:999px;background:linear-gradient(90deg,#f04438 0%,#ff8b26 30%,#ffd93d 56%,#9fcb3d 78%,#32a663 100%)}
-.stage-red{background:#ffe5e1;color:#b43e31}
-.stage-orange{background:#fff0dd;color:#a9570b}
-.stage-yellow{background:#fff8cc;color:#776000}
-.stage-lime{background:#ecf7d8;color:#4b7200}
-.stage-green{background:#ddf5e8;color:#167c43}
-[data-theme=dark] .stage-red{background:#4d2629;color:#ffb1a9}
-[data-theme=dark] .stage-orange{background:#4e3220;color:#ffd09a}
-[data-theme=dark] .stage-yellow{background:#4a4120;color:#f3dc80}
-[data-theme=dark] .stage-lime{background:#344226;color:#c9e69a}
-[data-theme=dark] .stage-green{background:#1d4232;color:#a9e7bc}
+.progress-indicator{position:relative;width:100%;height:42px;border-radius:999px;background:var(--paper);box-shadow:0 5px 16px #132e2020}
+.progress-gradient{position:absolute;left:9px;right:9px;top:50%;height:14px;transform:translateY(-50%);border-radius:999px;background:linear-gradient(90deg,#f04438 0%,#f65331 9.09%,#fa642a 18.18%,#fc7623 27.27%,#ff891b 36.36%,#ffa20f 45.45%,#ffbb08 54.54%,#ffd329 63.63%,#e6dc20 72.72%,#bdd52a 81.81%,#86ca31 90.9%,#32a663 100%)}
+.progress-thumb{position:absolute;left:var(--marker-position);top:50%;width:36px;height:36px;transform:translate(-50%,-50%);border:6px solid var(--stage-color);outline:4px solid #fff;border-radius:50%;background:#fff;box-shadow:0 4px 12px #10192d44}
+.progress{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}
+.badge.neutral.current-stage{background:color-mix(in srgb,var(--stage-color) 16%,var(--paper));color:color-mix(in srgb,var(--stage-color) 76%,var(--ink))}
+[data-theme=dark] .badge.neutral.current-stage{background:color-mix(in srgb,var(--stage-color) 28%,var(--paper));color:color-mix(in srgb,var(--stage-color) 58%,var(--ink))}
+.amber{background:linear-gradient(100deg,#ffbb08,#ffd329);color:#543b00}
+[data-theme=dark] .amber{background:linear-gradient(100deg,#ffbb08,#ffd329);color:#543b00}
