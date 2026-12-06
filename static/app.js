@@ -18,7 +18,7 @@ const button = (action, label, glyph, extra = "") => '<button type="button" clas
 const iconButton = (action, label, glyph, extra = "") => '<button type="button" class="iconbtn ' + extra + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(glyph) + '</button>';
 const badge = (label, color) => '<span class="badge ' + color + '"><span class="badge-label">' + esc(label) + '</span></span>';
 const statuses = ["Paid", "Partially Paid", "Unpaid", "No Contract"];
-const stageColors = ["neutral", "mint", "violet", "blue", "amber", "blue", "blue", "mint", "violet", "amber", "mint", "mint"];
+const stageColors = ["stage-red", "stage-orange", "stage-orange", "stage-yellow", "stage-yellow", "stage-lime", "stage-lime", "stage-green", "stage-green", "stage-green", "stage-green", "stage-green"];
 const legacyStageProgress = new Map([
   ["Documents Pending", 0], ["Documentation Completed", 1], ["Loan Processing", 2],
   ["KSEB Application", 3], ["Feasibility Approved", 3], ["Installation Scheduled", 6],
@@ -158,6 +158,7 @@ function listView() {
   const capacities = [...new Set(clients.map(client => client.capacity))].sort((a, b) => a - b);
   const stages = [...new Set([...state.session.stages, ...clients.map(client => client.stage)])];
   const select = (key, label, choices) => '<select class="picker" data-filter="' + key + '" aria-label="' + label + '">' + options(choices, filters[key]) + '</select>';
+  const actions = archive ? "" : '<div class="heading-actions">' + button("new-client", "Add client", "plus", "primary") + '</div>';
   const heading = archive ? '<div class="heading"><div><h1>Archived clients</h1><p class="sub">Review and restore archived client records.</p></div>' +
     '<div class="heading-actions"><a href="/api/export" class="btn">' + icon("download") + ' Export CSV</a></div></div>' : "";
   const filterPanel = '<div id="client-filter-panel" class="filter-panel" role="group" aria-label="Client filters"' +
@@ -171,7 +172,7 @@ function listView() {
   return heading +
     '<section class="panel filterable" aria-label="Client directory"><div class="panel-head"><div><h2>' + (archive ? "Archive" : "Client directory") +
     ' <span class="count">' + clients.length + '</span></h2><p class="sub">' +
-    (archive ? "Search previously archived projects." : "Find and manage your solar clients.") + '</p></div></div>' +
+    (archive ? "Search previously archived projects." : "Find and manage your solar clients.") + '</p></div>' + actions + '</div>' +
     (state.session.preview ? '<p class="demo">Preview workspace · Fictional client records</p>' : "") +
     '<div class="filters"><label class="search">' + icon("search") +
     '<input type="search" aria-label="Search by name, place, phone or consumer number" data-filter="search" placeholder="Search clients…" value="' + esc(filters.search) + '"></label>' +
