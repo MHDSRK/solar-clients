@@ -16,7 +16,7 @@ const brandIcon = '<div class="brand"><button type="button" class="logo" data-ac
 const repaint = () => window.lucide?.createIcons();
 const button = (action, label, glyph, extra = "") => '<button type="button" class="btn ' + extra + '" data-act="' + action + '">' + (glyph ? icon(glyph) : "") + esc(label) + '</button>';
 const iconButton = (action, label, glyph, extra = "") => '<button type="button" class="iconbtn ' + extra + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(glyph) + '</button>';
-const badge = (label, color, style = "") => '<span class="badge ' + color + '"' + (style ? ' style="' + style + '"' : "") + '><span class="badge-label">' + esc(label) + '</span></span>';
+const badge = (label, color) => '<span class="badge ' + color + '"><span class="badge-label">' + esc(label) + '</span></span>';
 const statuses = ["Paid", "Partially Paid", "Unpaid", "No Contract"];
 const stageColors = ["#f04438", "#f65331", "#fa642a", "#fc7623", "#ff891b", "#ffbb08", "#ffd329", "#e6dc20", "#bdd52a", "#86ca31", "#58b83c", "#32a663"];
 const legacyStageProgress = new Map([
@@ -39,7 +39,7 @@ const paymentStatus = (client, paid) => client.contract === 0 ? 3 : paid >= clie
 const stageBadge = stage => {
   const index = stageColorIndex(stage);
   return Number.isInteger(index) && index >= 0 && index < stageColors.length
-    ? badge(stage, "neutral current-stage", "--stage-color:" + stageColors[index])
+    ? badge(stage, "neutral current-stage stage-color-" + index)
     : badge(stage, "neutral");
 };
 const current = () => state.clients.find(client => client.id === state.id);
@@ -180,9 +180,8 @@ function listView() {
     button("reset", "Clear filters") + '</div>';
   return heading +
     '<section class="panel filterable" aria-label="Client directory"><div class="panel-head"><div><h2>' + (archive ? "Archive" : "Client directory") +
-    ' <span class="count">' + clients.length + '</span></h2><p class="sub">' +
-    (archive ? "Search previously archived projects." : "Find and manage your solar clients.") + '</p></div>' + actions + '</div>' +
-    (state.session.preview ? '<p class="demo">Preview workspace · Fictional client records</p>' : "") +
+    ' <span class="count">' + clients.length + '</span></h2>' +
+    (archive ? '<p class="sub">Search previously archived projects.</p>' : "") + '</div>' + actions + '</div>' +
     '<div class="filters"><label class="search">' + icon("search") +
     '<input type="search" aria-label="Search by name, place, phone or consumer number" data-filter="search" placeholder="Search clients…" value="' + esc(filters.search) + '"></label>' +
     '<div class="filter-menu-wrap">' + '<button type="button" class="iconbtn" aria-label="More filters" title="More filters" aria-expanded="' + state.more +
@@ -228,10 +227,8 @@ function detailView() {
   if (!client) return '<div class="empty"><p>Client record unavailable.</p><p><a href="#home">Return to client directory</a></p></div>';
   const amounts = totals(client);
   const progressIndex = stageColorIndex(client.stage);
-  const paused = !Number.isInteger(progressIndex) || progressIndex < 0;
+  const paused = !Number.isInteger(progressIndex) || progressIndex < 0 || progressIndex >= stageColors.length;
   const progress = paused ? 0 : Math.round(progressIndex / (state.session.stages.length - 1) * 100);
-  const markerPosition = 6 + progress * 0.88;
-  const progressColor = stageColors[Number.isInteger(progressIndex) && progressIndex >= 0 ? progressIndex : stageColors.length - 1];
   let content;
   if (state.tab === "overview") {
     content = '<div class="detail-grid">' +
@@ -248,11 +245,12 @@ function detailView() {
   return '<a class="detail-link" href="#' + state.origin + '">' + icon("arrow-left") + (state.origin === "archive" ? "Back to archive" : "Back to client directory") +
     '</a><div class="heading"><div><h1>' + esc(client.name) + '</h1><p class="sub">' + esc(client.place) + ' · ' + (client.capacity / 1000) +
     ' kW' + (client.archived ? ' · Archived' : '') + '</p></div><div class="heading-actions">' + button("toggle-archive", client.archived ? "Restore client" : "Archive client", "archive") +
-    button("edit-client", "Edit client", "pencil", "primary") + '</div></div><section class="panel detail-summary"><div class="heading-actions">' +
-    stageBadge(client.stage) + '</div><div class="progress-label"><span>Project progress</span><span>' + (paused ? esc(client.stage) : progress + "%") +
-    '</span></div>' + (paused ? "" : '<div class="progress-indicator" style="--marker-position:' + markerPosition +
-    '%;--stage-color:' + progressColor + '"><progress class="progress" aria-label="Project progress" max="100" value="' + progress +
-    '"></progress><div class="progress-gradient" aria-hidden="true"></div><span class="progress-thumb" aria-hidden="true"></span></div>') +
+    button("edit-client", "Edit client", "pencil", "primary") + '</div></div><section class="panel detail-summary"><div class="progress-label">' +
+    '<div class="progress-title"><span>Project progress</span>' + stageBadge(client.stage) + '</div><span>' +
+    (paused ? esc(client.stage) : progress + "%") + '</span></div>' + (paused ? "" :
+    '<div class="progress-indicator progress-stage-' + progressIndex + ' stage-color-' + progressIndex +
+    '"><progress class="progress" aria-label="Project progress" max="100" value="' + progress +
+    '"></progress><div class="progress-gradient" aria-hidden="true"><span class="progress-thumb" aria-hidden="true"></span></div></div>') +
     '</section><nav class="tabs" aria-label="Client sections">' + ["overview", "documents", "payments", "expenses"].map(tab =>
       '<button data-act="tab" data-tab="' + tab + '"' + (state.tab === tab ? ' aria-current="page" class="selected"' : '') + '>' +
       tab[0].toUpperCase() + tab.slice(1) + '</button>').join("") + '</nav>' + content;
