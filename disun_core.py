@@ -28,8 +28,15 @@ STAGES = ["New Client", "Documents Pending", "Documentation Completed", "Loan Pr
           "Completion Documents Submitted", "KSEB Inspection", "Net Meter Installed",
           "Plant Commissioned", "Subsidy Processing", "Project Completed", "On Hold", "Cancelled"]
 MODES = ["Cash", "Bank Transfer", "UPI", "Cheque", "Loan", "Other"]
-DOCUMENTS = ["Aadhaar card", "PAN card", "Latest electricity bill",
-             "Property/ownership proof", "Bank details", "Signed agreement"]
+DOCUMENT_SECTIONS = [
+    ("MNRE Registration", ["Aadhaar card", "PAN card", "Latest electricity bill",
+                           "Property/ownership proof", "Bank details", "Photo", "Geo Location"]),
+    ("Loan Documents", ["Proposal", "Signed agreement", "Vender Papers"]),
+    ("KSEB Submition", ["Anexure 1", "Anexure 2", "Anexure 3"]),
+    ("Completion", ["Plant Photos", "Panels Sl.No", "Inverter Spec",
+                    "Completion Certificate", "Loan Completion"]),
+]
+DOCUMENTS = [name for _, section in DOCUMENT_SECTIONS for name in section]
 FIELDS = ["name", "place", "phone", "consumer", "email", "address", "panel", "inverter", "notes"]
 USERNAME = os.environ.get("DISUN_USERNAME", "admin")
 INSECURE = os.environ.get("DISUN_LOCAL_HTTP") == "1" and os.environ.get("VERCEL") != "1"
@@ -236,7 +243,7 @@ class Handler(BaseHTTPRequestHandler):
         username, token = self.session()
         if method == "GET" and path == "/api/session":
             return self.send(200, dict(username=username, default=USERNAME, stages=STAGES, modes=MODES,
-                                       documents=DOCUMENTS, preview=False))
+                                       documents=DOCUMENT_SECTIONS, preview=False))
         if not username:
             return self.error(401, "Sign in to continue.")
         if method == "POST" and path == "/api/logout":

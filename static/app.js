@@ -79,33 +79,9 @@ function shell(content, title) {
     '</span><strong>' + esc(title) + '</strong></div><div class="tools"><div class="profile-menu-anchor"><button type="button" class="avatar-trigger" data-act="profile-menu" aria-label="Open account menu" aria-haspopup="menu" aria-expanded="' + state.menuOpen + '" aria-controls="profile-menu">' +
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="8" r="3.5" fill="currentColor" stroke="none"></circle><path d="M4.8 19.2a8 8 0 0 1 14.4 0A9.8 9.8 0 0 1 12 22a9.8 9.8 0 0 1-7.2-2.8Z" fill="currentColor" stroke="none"></path></svg></button>' +
     '<div class="profile-menu" id="profile-menu" role="menu" aria-label="Account menu"' + (state.menuOpen ? "" : " hidden") + '>' +
-    '<div class="menu-account">' + esc(state.account) + '<small>Administrator</small></div>' +
+    '<div class="menu-account">MHD SRK<small>Administrator</small></div>' +
     nav("dashboard", "Dashboard", "layout-dashboard") + nav("archive", "Archive", "archive") + menuThemeButton() +
     '<button type="button" class="menu-item" role="menuitem" data-act="logout">' + icon("log-out") + '<span>Sign out</span></button></div></div></div></header><main class="workspace">' + content + '</main></div></div>';
-}
-
-function metrics(clients) {
-  const summary = clients.reduce((out, client) => {
-    const amounts = totals(client);
-    out.contract += client.contract;
-    for (const key of ["paid", "outstanding", "spent", "net"]) out[key] += amounts[key];
-    if (client.stage === "Project Completed") out.completed++;
-    if (!client.archived && !["Project Completed", "On Hold", "Cancelled"].includes(client.stage)) out.active++;
-    return out;
-  }, { contract: 0, paid: 0, outstanding: 0, spent: 0, net: 0, completed: 0, active: 0 });
-  const stats = [
-    ["Total clients", clients.length, "users", "Includes archived clients"],
-    ["Active projects", summary.active, "activity", "Currently underway"],
-    ["Completed projects", summary.completed, "circle-check", "Projects closed"],
-    ["Total contract value", money(summary.contract), "file-text", "Agreed project value"],
-    ["Payments received", money(summary.paid), "wallet", "Collected to date"],
-    ["Outstanding payments", money(summary.outstanding), "clock-3", "Remaining to collect"],
-    ["Total expenses", money(summary.spent), "receipt", "Recorded project costs"],
-    ["Net profit / loss", money(summary.net), "trending-up", "Payments less expenses"]
-  ];
-  return '<section class="overview" aria-label="Dashboard summary">' + stats.map(([label, value, glyph, note], index) =>
-    '<article class="stat ' + (index === 7 ? "hero" : "") + '"><div class="stat-top"><span>' + esc(label) + '</span><span class="stat-icon">' +
-    icon(glyph) + '</span></div><div class="stat-value">' + esc(value) + '</div><div class="stat-note">' + esc(note) + '</div></article>').join("") + '</section>';
 }
 
 function filteredClients() {
@@ -150,16 +126,15 @@ function listView() {
   const rows = filteredClients();
   const capacities = [...new Set(clients.map(client => client.capacity))].sort((a, b) => a - b);
   const select = (key, label, choices) => '<select class="picker" data-filter="' + key + '" aria-label="' + label + '">' + options(choices, filters[key]) + '</select>';
-  const title = archive ? "Archived clients" : "Client dashboard";
-  return '<div class="heading"><div><h1>' + title + '</h1><p class="sub">' +
-    (archive ? "Review and restore archived client records." : "Track solar projects, client payments, and installation progress.") +
-    '</p></div><div class="heading-actions"><a href="/api/export" class="btn">' + icon("download") + ' Export CSV</a>' +
-    (archive ? "" : button("new-client", "Add client", "plus", "primary")) + '</div></div>' +
-    (state.session.preview ? '<p class="demo">Preview workspace · Fictional client records</p>' : "") +
-    (archive ? "" : metrics(state.clients)) +
+  const heading = archive ? '<div class="heading"><div><h1>Archived clients</h1><p class="sub">Review and restore archived client records.</p></div>' +
+    '<div class="heading-actions"><a href="/api/export" class="btn">' + icon("download") + ' Export CSV</a></div></div>' : "";
+  const actions = archive ? "" : '<div class="heading-actions"><a href="/api/export" class="btn">' + icon("download") + ' Export CSV</a>' +
+    button("new-client", "Add client", "plus", "primary") + '</div>';
+  return heading +
     '<section class="panel" aria-label="Client directory"><div class="panel-head"><div><h2>' + (archive ? "Archive" : "Client directory") +
     ' <span class="count">' + clients.length + '</span></h2><p class="sub">' +
-    (archive ? "Search previously archived projects." : "Find and manage your solar clients.") + '</p></div></div>' +
+    (archive ? "Search previously archived projects." : "Find and manage your solar clients.") + '</p></div>' + actions + '</div>' +
+    (state.session.preview ? '<p class="demo">Preview workspace · Fictional client records</p>' : "") +
     '<div class="filters"><label class="search">' + icon("search") +
     '<input type="search" aria-label="Search by name, place, phone or consumer number" data-filter="search" placeholder="Search clients…" value="' + esc(filters.search) + '"></label><div class="filter-pair">' +
     select("stage", "Work stage", [["", "All stages"], ...state.session.stages]) +
@@ -194,8 +169,11 @@ function entryList(client, type) {
 function documentList() {
   const collected = current().collectedDocuments || [];
   return '<section class="panel"><div class="panel-head"><div><h2>Documents</h2><p class="sub">Tick each document once it has been collected.</p></div></div>' +
-    '<ul class="document-checklist">' + state.session.documents.map(name => '<li><label><input type="checkbox" data-document="' + esc(name) + '"' +
-      (collected.includes(name) ? " checked" : "") + '><span>' + esc(name) + '</span></label></li>').join("") + '</ul></section>';
+    '<div class="document-groups">' + state.session.documents.map(([heading, names]) =>
+      '<section class="document-group"><h3>' + esc(heading) + '</h3><ul class="document-checklist">' +
+      names.map(name => '<li><label><input type="checkbox" data-document="' + esc(name) + '"' +
+        (collected.includes(name) ? " checked" : "") + '><span>' + esc(name) + '</span></label></li>').join("") +
+      '</ul></section>').join("") + '</div></section>';
 }
 function detailView() {
   const client = current();
@@ -231,7 +209,7 @@ function detailView() {
 function render() {
   app.innerHTML = !state.account ? loginView() :
     state.page === "detail" ? shell(detailView(), "Client details") :
-    shell(listView(), state.page === "archive" ? "Archive" : "Dashboard");
+    shell(listView(), state.page === "archive" ? "Archive" : "Client directory");
   repaint();
 }
 function setMenuOpen(open) {

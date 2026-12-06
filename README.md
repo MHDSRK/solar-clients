@@ -50,9 +50,9 @@ The login page is reachable at the deployment URL. Client data, documents, and e
 
 ## Data and limits
 
-- The Documents tab tracks whether the Aadhaar card, PAN card, latest electricity bill, property/ownership proof, bank details, and signed agreement have been collected. Checklist state is stored with each client record.
+- The Documents tab tracks collection status per client across MNRE Registration, Loan Documents, KSEB Submition, and Completion. Checklist state is stored with each client record.
 - PostgreSQL stores client records, sessions, and any previously uploaded document bytes. Include the database in your backup plan.
 - The previous Cloud preview uses SQLite. Its demo records and credentials are intentionally absent from this package. GitHub and Vercel deploy the code, while your database stores your records.
-- The dashboard calculates cash-basis net profit or loss as payments received minus recorded expenses. Historical totals include archived clients.
+- Client-level net profit or loss is calculated as payments received minus recorded expenses.
 
 For local testing only, set `DISUN_LOCAL_HTTP=1` and run `flask --app app run` after provisioning the database and account.
