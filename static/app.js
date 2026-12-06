@@ -38,9 +38,12 @@ const totals = client => {
 const paymentStatus = (client, paid) => client.contract === 0 ? 3 : paid >= client.contract ? 0 : paid > 0 ? 1 : 2;
 const stageBadge = stage => {
   const index = stageColorIndex(stage);
+  const label = Number.isInteger(index) && index >= 0 && index < state.session.stages.length
+    ? state.session.stages[index]
+    : stage;
   return Number.isInteger(index) && index >= 0 && index < stageColors.length
-    ? badge(stage, "neutral current-stage stage-color-" + index)
-    : badge(stage, "neutral");
+    ? badge(label, "neutral current-stage stage-color-" + index)
+    : badge(label, "neutral");
 };
 const current = () => state.clients.find(client => client.id === state.id);
 const selected = (value, match) => String(value) === String(match) ? " selected" : "";
