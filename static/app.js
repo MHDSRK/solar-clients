@@ -3,7 +3,7 @@
 const app = document.querySelector("#app");
 const dialog = document.querySelector("#editor");
 const toast = document.querySelector("#toast");
-const filters = { search: "", stage: "", status: "", capacity: "", mode: "", sort: "updated" };
+const filters = { search: "", stage: "", status: "", capacity: "", mode: "", sort: "entered" };
 const state = { clients: [], account: null, session: null, page: "dashboard", tab: "overview", more: false, otherAdmin: false, menuOpen: false };
 const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2, minimumFractionDigits: 0 });
 const money = paise => currency.format(paise / 100);
@@ -12,7 +12,7 @@ const initials = name => name.split(/\s+/).slice(0, 2).map(word => word[0]).join
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]);
 const icon = name => '<i data-lucide="' + name + '" aria-hidden="true"></i>';
 const brand = '<div class="brand"><div class="logo">' + icon("sun") + '</div><div>DISUN<small>ENERGY</small></div></div>';
-const brandIcon = '<div class="brand"><div class="logo">' + icon("sun") + '</div></div>';
+const brandIcon = '<div class="brand"><button type="button" class="logo" data-act="dashboard" aria-label="Home" title="Home">' + icon("sun") + '</button></div>';
 const repaint = () => window.lucide?.createIcons();
 const button = (action, label, glyph, extra = "") => '<button type="button" class="btn ' + extra + '" data-act="' + action + '">' + (glyph ? icon(glyph) : "") + esc(label) + '</button>';
 const iconButton = (action, label, glyph, extra = "") => '<button type="button" class="iconbtn ' + extra + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(glyph) + '</button>';
@@ -72,14 +72,15 @@ function loginView() {
 }
 
 function shell(content, title) {
-  const nav = (page, label, glyph) => '<button type="button" class="' + (state.page === page || (state.page === "detail" && page === state.origin) ? "active" : "") +
-    '" role="menuitem" data-act="' + page + '">' + icon(glyph) + '<span>' + label + '</span></button>';
+  const nav = (page, label, glyph) => '<button type="button" class="menu-item" role="menuitem" data-act="' + page + '"' +
+    (state.page === page || (state.page === "detail" && page === state.origin) ? ' aria-current="page"' : "") +
+    '>' + icon(glyph) + '<span>' + label + '</span></button>';
   return '<div class="shell"><aside class="sidebar">' + brandIcon + '</aside><div><header class="topbar"><div class="crumb"><span class="muted">Workspace</span><span>' + icon("chevron-right") +
     '</span><strong>' + esc(title) + '</strong></div><div class="tools"><div class="profile-menu-anchor"><button type="button" class="avatar-trigger" data-act="profile-menu" aria-label="Open account menu" aria-haspopup="menu" aria-expanded="' + state.menuOpen + '" aria-controls="profile-menu">' +
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="8" r="3.5" fill="currentColor" stroke="none"></circle><path d="M4.8 19.2a8 8 0 0 1 14.4 0A9.8 9.8 0 0 1 12 22a9.8 9.8 0 0 1-7.2-2.8Z" fill="currentColor" stroke="none"></path></svg></button>' +
     '<div class="profile-menu" id="profile-menu" role="menu" aria-label="Account menu"' + (state.menuOpen ? "" : " hidden") + '>' +
     '<div class="menu-account">' + esc(state.account) + '<small>Administrator</small></div>' +
-    nav("dashboard", "Client Dashboard", "layout-dashboard") + nav("archive", "Archive", "archive") + menuThemeButton() +
+    nav("dashboard", "Dashboard", "layout-dashboard") + nav("archive", "Archive", "archive") + menuThemeButton() +
     '<button type="button" class="menu-item" role="menuitem" data-act="logout">' + icon("log-out") + '<span>Sign out</span></button></div></div></div></header><main class="workspace">' + content + '</main></div></div>';
 }
 
@@ -119,6 +120,8 @@ function filteredClients() {
   return rows.sort((a, b) => {
     if (filters.sort === "name") return a.name.localeCompare(b.name, "en-IN");
     if (filters.sort === "outstanding") return totals(b).outstanding - totals(a).outstanding;
+    if (filters.sort === "entered") return a.created.localeCompare(b.created) || a.id - b.id;
+    if (filters.sort === "created") return b.created.localeCompare(a.created) || b.id - a.id;
     return b[filters.sort].localeCompare(a[filters.sort]);
   });
 }
@@ -161,7 +164,7 @@ function listView() {
     '<input type="search" aria-label="Search by name, place, phone or consumer number" data-filter="search" placeholder="Search clients…" value="' + esc(filters.search) + '"></label><div class="filter-pair">' +
     select("stage", "Work stage", [["", "All stages"], ...state.session.stages]) +
     select("status", "Payment status", [["", "All payments"], ...statuses.map((status, index) => [index, status])]) +
-    '</div>' + select("sort", "Sort clients", [["updated", "Last updated"], ["created", "Newest created"], ["name", "Name A–Z"], ["outstanding", "Highest outstanding"]]) +
+    '</div>' + select("sort", "Sort clients", [["entered", "Order entered"], ["updated", "Last updated"], ["created", "Newest created"], ["name", "Name A–Z"], ["outstanding", "Highest outstanding"]]) +
     '<button type="button" class="iconbtn" aria-label="More filters" title="More filters" aria-expanded="' + state.more + '" data-act="more">' + icon("sliders-horizontal") + '</button>' +
     '<div class="toolbar-secondary"' + (state.more ? "" : " hidden") + '>' +
     select("capacity", "Plant capacity", [["", "All capacities"], ...capacities.map(capacity => [capacity, capacity / 1000 + " kW"])]) +
@@ -445,7 +448,7 @@ document.addEventListener("click", async event => {
     } else if (["dashboard", "archive"].includes(action)) {
       setMenuOpen(false);
       if (state.page !== action) {
-        Object.assign(filters, {search:"", stage:"", status:"", capacity:"", mode:"", sort:"updated"});
+        Object.assign(filters, {search:"", stage:"", status:"", capacity:"", mode:"", sort:"entered"});
         location.hash = action;
       }
     } else if (action === "more") {
@@ -453,7 +456,7 @@ document.addEventListener("click", async event => {
       control.setAttribute("aria-expanded", state.more);
       document.querySelector(".toolbar-secondary").hidden = !state.more;
     } else if (action === "reset") {
-      Object.assign(filters, {search:"", stage:"", status:"", capacity:"", mode:"", sort:"updated"});
+      Object.assign(filters, {search:"", stage:"", status:"", capacity:"", mode:"", sort:"entered"});
       render();
     } else if (action === "new-client") editClient();
     else if (action === "edit-client") editClient(client);
