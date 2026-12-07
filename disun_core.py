@@ -195,6 +195,7 @@ def financial_totals(record):
         "paidToDisun": paid_to_disun,
         "balanceToDisun": disun_rate - paid_to_disun,
         "net": received - disun_rate - expenses,
+        "expectedFinalProfit": contract - disun_rate - expenses,
     }
 
 def rupees(paise):
@@ -499,7 +500,8 @@ class Handler(BaseHTTPRequestHandler):
         writer.writerow(["Client", "Place", "Phone", "Consumer number", "Email", "Capacity (kW)", "Stage", "Payment mode",
                          "Contract (INR)", "Received (INR)", "Outstanding (INR)", "DiSun Rate (INR)",
                          "DiSun Rate Status", "Paid to DiSun (INR)", "Balance to DiSun (INR)",
-                         "Other Expenses (INR)", "Net Profit / Loss (INR)", "Updated", "Archived"])
+                         "Other Expenses (INR)", "Profit / loss (INR)", "Expected final profit (INR)",
+                         "Updated", "Archived"])
         def safe(value):
             return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\r", "\n", "\t")) else value
         for c in clients:
@@ -511,6 +513,7 @@ class Handler(BaseHTTPRequestHandler):
                              "Configured" if c.get("disunRateConfigured", "disunRate" in c) else "Not configured",
                              rupees(amounts["paidToDisun"]), rupees(amounts["balanceToDisun"]),
                              rupees(amounts["expenses"]), rupees(amounts["net"]),
+                             rupees(amounts["expectedFinalProfit"]),
                              date.fromisoformat(c["updated"][:10]).strftime("%d/%m/%Y"), c["archived"]])
         return self.send(200, output.getvalue().encode("utf-8-sig"), "text/csv; charset=utf-8",
                          [("Content-Disposition", 'attachment; filename="disun-clients.csv"')])

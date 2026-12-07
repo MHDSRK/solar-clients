@@ -58,6 +58,9 @@
 .document-group .document-checklist{padding:0}
 .form-divider{height:1px;background:var(--line);margin:2px 0}
 .details .detail-wide{grid-column:1/-1}
+.details .expected-profit{border-top:1px solid var(--line);padding-top:12px}
+.details .expected-profit dd{font-size:16px;font-weight:700}
+.financial-status{display:block;margin-top:3px;color:var(--muted);font-size:11px;font-weight:500;line-height:1.35}
 .positive{color:var(--good)}
 .negative{color:var(--danger)}
 .neutral-value{color:var(--muted)}
@@ -95,8 +98,9 @@
 .attachment-name small{color:var(--muted);white-space:nowrap}
 .attachment-actions{display:flex;align-items:center;gap:6px;flex:none}
 .attachment-actions .btn{min-height:38px}
-.upload-menu{display:grid;gap:10px;padding:16px}
-.upload-menu .btn{justify-content:flex-start;min-height:43px}
+.upload-menu{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:16px}
+.upload-menu .btn{justify-content:center;min-height:44px}
+.upload-menu [data-act="close-upload-options"]{grid-column:1/-1}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--green)}
 @media(max-width:520px){
   .details,.form-grid,.supplier-grid{grid-template-columns:minmax(0,1fr)}

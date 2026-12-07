@@ -64,6 +64,7 @@ const totals = client => {
     paid, spent, outstanding: Math.max(0, client.contract - paid),
     disunRate, paidToDisun, balanceToDisun: disunRate - paidToDisun,
     net: paid - disunRate - spent,
+    expectedFinalProfit: client.contract - disunRate - spent,
   };
 };
 const paymentStatus = (client, paid) => client.contract === 0 ? 3 : paid >= client.contract ? 0 : paid > 0 ? 1 : 2;
@@ -154,12 +155,12 @@ function metrics(clients) {
   const summary = clients.reduce((out, client) => {
     const amounts = totals(client);
     out.contract += client.contract;
-    for (const key of ["paid", "outstanding", "spent", "net"]) out[key] += amounts[key];
+    for (const key of ["paid", "outstanding", "spent", "net", "expectedFinalProfit"]) out[key] += amounts[key];
     if (!client.disunRateConfigured) out.unconfiguredRates++;
     if (["Finished", "Project Completed"].includes(client.stage)) out.completed++;
     if (!client.archived && !["Finished", "Project Completed", "On Hold", "Cancelled"].includes(client.stage)) out.active++;
     return out;
-  }, { contract: 0, paid: 0, outstanding: 0, spent: 0, net: 0, unconfiguredRates: 0, completed: 0, active: 0 });
+  }, { contract: 0, paid: 0, outstanding: 0, spent: 0, net: 0, expectedFinalProfit: 0, unconfiguredRates: 0, completed: 0, active: 0 });
   const stats = [
     ["Total clients", clients.length, "users", "Includes archived clients"],
     ["Active projects", summary.active, "activity", "Currently underway"],
@@ -168,14 +169,24 @@ function metrics(clients) {
     ["Payments received", money(summary.paid), "wallet", "Collected to date"],
     ["Outstanding payments", money(summary.outstanding), "clock-3", "Remaining to collect"],
     ["Total expenses", money(summary.spent), "receipt", "Recorded project costs"],
-    ["Net profit / loss", money(summary.net), "trending-up",
+    ["Profit / loss", money(summary.net), "trending-up",
       summary.unconfiguredRates ? summary.unconfiguredRates + " client DiSun rate(s) not configured" :
-        "Payments received less DiSun rate and other expenses"]
+        "Customer payments received minus total supplier cost and recorded expenses"],
+    ["Expected final profit", money(summary.expectedFinalProfit), "trending-up",
+      summary.unconfiguredRates ? summary.unconfiguredRates + " client DiSun rate(s) not configured" :
+        "Projected profit after full contract payment, based on currently recorded costs"]
   ];
-  return '<section class="overview" aria-label="Dashboard summary">' + stats.map(([label, value, glyph, note], index) =>
-    '<article class="stat ' + (index === 7 ? "hero" : "") + '"><div class="stat-top"><span>' + esc(label) + '</span><span class="stat-icon">' +
-    icon(glyph) + '</span></div><div class="stat-value' + (index === 7 ? " " + (summary.net > 0 ? "positive" : summary.net < 0 ? "negative" : "neutral-value") : "") +
-    '">' + esc(value) + '</div><div class="stat-note">' + esc(note) + '</div></article>').join("") + '</section>';
+  return '<section class="overview" aria-label="Dashboard summary">' + stats.map(([label, value, glyph, note], index) => {
+    const tooltip = label === "Profit / loss"
+      ? "Customer payments received minus total supplier cost and recorded expenses."
+      : label === "Expected final profit"
+        ? "Projected profit after full contract payment, based on currently recorded costs."
+        : "";
+    return '<article class="stat ' + (index >= 7 ? "hero" : "") + '"><div class="stat-top"><span>' + esc(label) + '</span><span class="stat-icon">' +
+    icon(glyph) + '</span></div><div class="stat-value' + (index === 7 ? " " + (summary.net > 0 ? "positive" : summary.net < 0 ? "negative" : "neutral-value") :
+      index === 8 ? " " + (summary.expectedFinalProfit > 0 ? "positive" : summary.expectedFinalProfit < 0 ? "negative" : "neutral-value") : "") +
+    '" title="' + esc(tooltip) + '">' + esc(value) + '</div><div class="stat-note">' + esc(note) + '</div></article>';
+  }).join("") + '</section>';
 }
 
 function filteredClients() {
@@ -252,9 +263,13 @@ function dashboardView() {
 
 function detailPairs(pairs) {
   return '<dl class="details">' + pairs.map(([key, value, options = {}]) =>
-    '<div' + (options.wide ? ' class="detail-wide"' : "") + '><dt>' + esc(key) + '</dt><dd' +
+    '<div' + (options.wide ? ' class="detail-wide ' + esc(options.className || "") + '"' : "") + '><dt' +
+    (options.title ? ' title="' + esc(options.title) + '" aria-label="' + esc(key + ". " + options.title) + '"' : "") +
+    '>' + esc(key) + '</dt><dd' +
     (options.tone ? ' class="' + options.tone + '"' : "") + '>' +
-    (options.html ? value : esc(value || "—")) + '</dd></div>').join("") + '</dl>';
+    (options.html ? value : esc(value || "—")) +
+    (options.note ? '<small class="financial-status">' + esc(options.note) + '</small>' : "") +
+    '</dd></div>').join("") + '</dl>';
 }
 
 function telephoneLink(value) {
@@ -317,8 +332,9 @@ function documentList() {
     return '<li class="document-row"><label><input type="checkbox" data-document="' + esc(name) + '"' +
       (collected.includes(name) ? " checked" : "") + '><span>' + esc(name) + '</span></label>' + controls +
       '<button type="button" class="document-upload" data-act="upload-options" data-document="' + esc(name) +
-      '"' + (state.uploadingDoc ? ' disabled aria-disabled="true"' : "") +
-      '>' + icon("upload") + '<span>Upload</span></button></li>';
+      '" aria-label="Upload ' + esc(name) + '" title="Upload ' + esc(name) + '"' +
+      (state.uploadingDoc ? ' disabled aria-disabled="true"' : "") +
+      '>' + icon("upload") + '</button></li>';
   }).join("");
   const groups = state.session.documents.map(([heading, names]) =>
     '<section class="document-group"><h3>' + esc(heading) + '</h3><ul class="document-checklist">' +
@@ -394,9 +410,8 @@ function showUploadOptions(checklistKey) {
   state.uploadTarget = { clientId: current().id, checklistKey };
   host.innerHTML = '<div class="modal-head"><h2 id="upload-title">Add ' + esc(checklistKey) + ' file</h2>' +
     iconButton("close-upload-options", "Close upload options", "x") + '</div><div class="upload-menu">' +
-    '<button type="button" class="btn" data-act="choose-camera">' + icon("camera") + 'Take photo</button>' +
-    '<button type="button" class="btn" data-act="choose-upload">' + icon("folder-open") + 'Choose file</button>' +
-    '<p class="note">Camera capture depends on browser and device support. If unavailable, choose an image file.</p>' +
+    '<button type="button" class="btn" data-act="choose-camera" aria-label="Take photo" title="Take photo">' + icon("camera") + '</button>' +
+    '<button type="button" class="btn" data-act="choose-upload" aria-label="Choose file" title="Choose file">' + icon("folder-open") + '</button>' +
     '<button type="button" class="btn" data-act="close-upload-options">Cancel</button>' +
     '<input hidden id="upload-file-picker" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" aria-label="Select a document file">' +
     '<input hidden id="camera-file-picker" type="file" accept="image/*" capture="environment" aria-label="Capture a document photo"></div>';
@@ -552,6 +567,9 @@ function detailView() {
   let content;
   if (state.tab === "overview") {
     const netTone = amounts.net > 0 ? "positive" : amounts.net < 0 ? "negative" : "neutral-value";
+    const expectedTone = amounts.expectedFinalProfit > 0 ? "positive" :
+      amounts.expectedFinalProfit < 0 ? "negative" : "neutral-value";
+    const incomplete = client.disunRateConfigured ? "" : "Incomplete: DiSun Rate not configured";
     content = '<div class="detail-grid">' +
       section("Information", detailPairs([
         ["Place", client.place], ["Consumer number", client.consumer],
@@ -564,7 +582,19 @@ function detailView() {
       section("Financial overview", detailPairs([
         ["Contract value", money(client.contract)], ["Payment mode", client.mode],
         ["Received", money(amounts.paid)], ["Outstanding", money(amounts.outstanding)],
-        ["Expenses", money(amounts.spent)], ["Net profit / loss", money(amounts.net), { tone: netTone }],
+        ["Expenses", money(amounts.spent)],
+        ["Profit / loss", money(amounts.net), {
+          tone: netTone,
+          title: "Customer payments received minus total supplier cost and recorded expenses.",
+          note: incomplete,
+        }],
+        ["Expected final profit", money(amounts.expectedFinalProfit), {
+          tone: expectedTone,
+          wide: true,
+          className: "expected-profit",
+          title: "Projected profit after full contract payment, based on currently recorded costs.",
+          note: incomplete,
+        }],
       ])) + '</div>';
   } else if (state.tab === "documents") {
     content = documentList();
