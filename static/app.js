@@ -130,13 +130,24 @@ function shell(content, title) {
   const nav = (page, label, glyph) => '<button type="button" class="menu-item" role="menuitem" data-act="' + page + '"' +
     (state.page === page || (state.page === "detail" && page === state.origin) ? ' aria-current="page"' : "") +
     '>' + icon(glyph) + '<span>' + label + '</span></button>';
-  return '<div class="shell"><aside class="sidebar">' + brandIcon + '</aside><div><header class="topbar"><div class="crumb"><span class="muted">Workspace</span><span>' + icon("chevron-right") +
-    '</span><strong>' + esc(title) + '</strong></div><div class="tools"><div class="profile-menu-anchor"><button type="button" class="avatar-trigger" data-act="profile-menu" aria-label="Open account menu" aria-haspopup="menu" aria-expanded="' + state.menuOpen + '" aria-controls="profile-menu">' +
+  const bottomActive = action => state.page === action ||
+    (action === "home" && state.page === "detail" && state.origin !== "archive");
+  const bottomNav = '<nav class="bottom-nav" aria-label="Mobile navigation">' +
+    '<button type="button" data-act="bottom-dashboard"' + (bottomActive("dashboard") ? ' aria-current="page"' : "") +
+      '>' + icon("layout-dashboard") + '<span>Dashboard</span></button>' +
+    '<button type="button" data-act="bottom-clients"' + (bottomActive("home") ? ' aria-current="page"' : "") +
+      '>' + icon("users") + '<span>Clients</span></button>' +
+    '<button type="button" data-act="bottom-add" class="bottom-nav-add">' + icon("plus") + '<span>Add Client</span></button>' +
+    '<button type="button" data-act="bottom-archive"' + (bottomActive("archive") ? ' aria-current="page"' : "") +
+      '>' + icon("archive") + '<span>Archive</span></button></nav>';
+  return '<div class="shell"><aside class="sidebar">' + brandIcon + '</aside><div><header class="topbar"><div class="crumb"><strong>' + esc(title) +
+    '</strong></div><div class="tools"><div class="profile-menu-anchor"><button type="button" class="avatar-trigger" data-act="profile-menu" aria-label="Open account menu" aria-haspopup="menu" aria-expanded="' + state.menuOpen + '" aria-controls="profile-menu">' +
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="8" r="3.5" fill="currentColor" stroke="none"></circle><path d="M4.8 19.2a8 8 0 0 1 14.4 0A9.8 9.8 0 0 1 12 22a9.8 9.8 0 0 1-7.2-2.8Z" fill="currentColor" stroke="none"></path></svg></button>' +
     '<div class="profile-menu" id="profile-menu" role="menu" aria-label="Account menu"' + (state.menuOpen ? "" : " hidden") + '>' +
     '<div class="menu-account">MHD SRK<small>Administrator</small></div>' +
     nav("dashboard", "Dashboard", "layout-dashboard") + nav("archive", "Archive", "archive") + menuThemeButton() +
-    '<button type="button" class="menu-item" role="menuitem" data-act="logout">' + icon("log-out") + '<span>Sign out</span></button></div></div></div></header><main class="workspace">' + content + '</main></div></div>';
+    '<button type="button" class="menu-item" role="menuitem" data-act="logout">' + icon("log-out") + '<span>Sign out</span></button></div></div></div></header><main class="workspace">' + content + '</main>' +
+    bottomNav + '</div></div>';
 }
 
 function metrics(clients) {
@@ -231,8 +242,7 @@ function listView() {
     '" aria-controls="client-filter-panel" data-act="more">' + icon("sliders-horizontal") + '</button>' + filterPanel + '</div></div>' +
     '<div class="table-scroll mobile-cards"><table><thead><tr>' + listHead.map(label => '<th scope="col">' + label + '</th>').join("") +
     '<th scope="col" aria-label="Open"></th></tr></thead><tbody id="list-rows">' + listRows(rows) +
-    '</tbody></table></div><div class="table-foot"><span id="row-count">' + rows.length + ' of ' + clients.length + ' clients</span></div></section>' +
-    (archive ? "" : '<button type="button" class="fab" data-act="new-client" aria-label="Add client">' + icon("plus") + '</button>');
+    '</tbody></table></div><div class="table-foot"><span id="row-count">' + rows.length + ' of ' + clients.length + ' clients</span></div></section>';
 }
 
 function dashboardView() {
@@ -245,6 +255,19 @@ function detailPairs(pairs) {
     '<div' + (options.wide ? ' class="detail-wide"' : "") + '><dt>' + esc(key) + '</dt><dd' +
     (options.tone ? ' class="' + options.tone + '"' : "") + '>' +
     (options.html ? value : esc(value || "—")) + '</dd></div>').join("") + '</dl>';
+}
+
+function telephoneLink(value) {
+  const raw = String(value || "").trim();
+  const digits = raw.replace(/[^\d+]/g, "");
+  if (!/^\+?\d{7,15}$/.test(digits) || !/^[+\d][\d\s().-]*$/.test(raw)) return esc(raw || "—");
+  return '<a class="contact-link" href="tel:' + encodeURIComponent(digits) + '">' + esc(raw) + '</a>';
+}
+
+function emailLink(value) {
+  const raw = String(value || "").trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) return esc(raw || "—");
+  return '<a class="contact-link" href="mailto:' + encodeURIComponent(raw) + '">' + esc(raw) + '</a>';
 }
 function section(title, content) {
   return '<section class="panel"><div class="panel-head"><h2>' + title + '</h2></div>' + content + '</section>';
@@ -264,24 +287,15 @@ function supplierBalanceLabel(balance) {
 }
 function supplierSummary(client) {
   const amounts = totals(client);
-  const possibleDuplicates = client.expenses.filter(entry => /\b(?:disun|supplier|vendor)\b/i.test(entry.label));
   const rateValue = client.disunRateConfigured ? money(amounts.disunRate) : "Not configured";
   const balanceValue = client.disunRateConfigured ? supplierBalanceLabel(amounts.balanceToDisun) : "Rate not configured";
-  const duplicateNotice = possibleDuplicates.length
-    ? '<p class="note financial-warning" role="note">Review these existing expenses for possible DiSun cost duplicates: ' +
-      possibleDuplicates.map(entry => esc(entry.label)).join(", ") + '.</p>'
-    : "";
-  return '<section class="panel supplier-panel"><div class="panel-head"><div><h2>DiSun supplier summary</h2>' +
-    '<p class="sub">Supplier payments are tracked separately; do not enter them again as ordinary expenses.</p></div></div>' +
+  return '<section class="panel supplier-panel"><div class="panel-head"><div><h2>DiSun supplier summary</h2></div></div>' +
     '<div class="supplier-grid"><label><span>DiSun Rate (₹)</span><output class="readonly-value">' + rateValue + '</output></label>' +
     '<form id="paid-disun-form" data-rate="' + amounts.disunRate + '"><label><span>Paid to DiSun (₹)</span>' +
-    '<input class="text-input" id="paid-to-disun" name="paidToDisun" type="number" min="0" max="100000000000" step="0.01" required value="' +
+    '<input class="text-input" id="paid-to-disun" name="paidToDisun" type="number" inputmode="decimal" min="0" max="100000000000" step="0.01" required value="' +
     paiseInput(amounts.paidToDisun) + '"></label><button class="btn primary" type="submit">Save</button>' +
     '<p class="error" role="alert"></p></form><div class="supplier-balance-row"><span>Balance to DiSun</span>' +
-    '<output id="supplier-balance" aria-live="polite">' + balanceValue + '</output></div>' +
-    (!client.disunRateConfigured ? '<p class="note financial-warning supplier-warning" role="note">Set the DiSun Rate in Edit Client to calculate the supplier balance and verify profitability.</p>' : "") +
-    '<p class="note supplier-note">Balance = DiSun Rate − Paid to DiSun. An amount paid above the rate is shown as an advance.</p>' +
-    duplicateNotice + '</div></section>';
+    '<output id="supplier-balance" aria-live="polite">' + balanceValue + '</output></div></div></section>';
 }
 function documentList() {
   const client = current();
@@ -298,9 +312,7 @@ function documentList() {
     const controls = attachments.length
       ? '<button type="button" class="document-file" data-act="attachments" data-document="' + esc(name) +
         '" aria-label="View attachments for ' + esc(name) + '" title="View attachments">' + icon("file-text") +
-        '<span class="sr-only">' + attachments.length + (attachments.length === 1 ? " file" : " files") + '</span></button>' +
-        '<button type="button" class="document-download" data-act="download-attachments" data-document="' + esc(name) +
-        '" aria-label="Download attachments for ' + esc(name) + '" title="Download attachments">' + icon("download") + '</button>'
+        '<span class="sr-only">' + attachments.length + (attachments.length === 1 ? " file" : " files") + '</span></button>'
       : "";
     return '<li class="document-row"><label><input type="checkbox" data-document="' + esc(name) + '"' +
       (collected.includes(name) ? " checked" : "") + '><span>' + esc(name) + '</span></label>' + controls +
@@ -382,8 +394,8 @@ function showUploadOptions(checklistKey) {
   state.uploadTarget = { clientId: current().id, checklistKey };
   host.innerHTML = '<div class="modal-head"><h2 id="upload-title">Add ' + esc(checklistKey) + ' file</h2>' +
     iconButton("close-upload-options", "Close upload options", "x") + '</div><div class="upload-menu">' +
-    '<button type="button" class="btn" data-act="choose-upload">' + icon("folder-open") + 'Upload file</button>' +
-    '<button type="button" class="btn" data-act="choose-camera">' + icon("camera") + 'Camera</button>' +
+    '<button type="button" class="btn" data-act="choose-camera">' + icon("camera") + 'Take photo</button>' +
+    '<button type="button" class="btn" data-act="choose-upload">' + icon("folder-open") + 'Choose file</button>' +
     '<p class="note">Camera capture depends on browser and device support. If unavailable, choose an image file.</p>' +
     '<button type="button" class="btn" data-act="close-upload-options">Cancel</button>' +
     '<input hidden id="upload-file-picker" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" aria-label="Select a document file">' +
@@ -466,6 +478,20 @@ async function refreshClient(clientId) {
   return latest;
 }
 
+async function prepareCameraImage(file) {
+  const format = (file.type || "").toLowerCase();
+  const heic = /\.(heic|heif)$/i.test(file.name) || format.includes("heic") || format.includes("heif");
+  if (!heic && (format.startsWith("image/") || allowedDocumentName.test(file.name))) return file;
+  try {
+    return await compressCameraImage(file);
+  } catch (error) {
+    if (heic) {
+      throw new Error("This browser cannot decode HEIC/HEIF. Select a JPEG, PNG or WebP image instead.");
+    }
+    throw error;
+  }
+}
+
 async function uploadDocument(file, isCamera) {
   if (!file || !state.uploadTarget || state.uploadingDoc) return;
   const target = state.uploadTarget;
@@ -475,6 +501,7 @@ async function uploadDocument(file, isCamera) {
   render();
   try {
     let upload = file;
+    if (isCamera) upload = await prepareCameraImage(upload);
     if (!allowedDocumentName.test(upload.name)) {
       throw new Error("Choose a PDF, JPEG, PNG, or WebP file.");
     }
@@ -525,14 +552,10 @@ function detailView() {
   let content;
   if (state.tab === "overview") {
     const netTone = amounts.net > 0 ? "positive" : amounts.net < 0 ? "negative" : "neutral-value";
-    const financialNote = '<p class="note financial-note">Net profit / loss = customer payments received − DiSun Rate − other project expenses. ' +
-      'Paid to DiSun only changes the supplier balance and is not deducted again.</p>' +
-      (client.disunRateConfigured ? "" :
-        '<p class="note financial-warning" role="note">DiSun Rate is not configured. This client’s net result is provisional.</p>');
     content = '<div class="detail-grid">' +
       section("Information", detailPairs([
         ["Place", client.place], ["Consumer number", client.consumer],
-        ["Phone", client.phone], ["Email", client.email],
+        ["Phone", telephoneLink(client.phone), { html: true }], ["Email", emailLink(client.email), { html: true }],
         ["Address", client.address], ["Plant capacity (kW)", (client.capacity / 1000) + " kW"],
         ["Work stage", stageBadge(client.stage), { html: true }], ["Paid Amount", money(amounts.paid)],
         ["Panel specifications", client.panel], ["Inverter specifications", client.inverter],
@@ -542,7 +565,7 @@ function detailView() {
         ["Contract value", money(client.contract)], ["Payment mode", client.mode],
         ["Received", money(amounts.paid)], ["Outstanding", money(amounts.outstanding)],
         ["Expenses", money(amounts.spent)], ["Net profit / loss", money(amounts.net), { tone: netTone }],
-      ]) + financialNote) + '</div>';
+      ])) + '</div>';
   } else if (state.tab === "documents") {
     content = documentList();
   } else if (state.tab === "expenses") {
@@ -596,7 +619,9 @@ async function navigate() {
   const hash = location.hash.slice(1);
   const match = /^client-(\d+)$/.exec(hash);
   if (match) {
-    state.id = Number(match[1]);
+    const nextId = Number(match[1]);
+    if (state.id !== nextId) state.tab = "overview";
+    state.id = nextId;
     state.origin = current()?.archived ? "archive" : "home";
     state.page = "detail";
     state.tab = "overview";
@@ -638,17 +663,40 @@ function openModal(title, fields, submit, label) {
     '</div><div class="form-grid">' + fields + '</div><p class="error modal-message" role="alert"></p><div class="modal-foot">' +
     button("close", "Cancel") + '<button class="btn primary" type="submit">' + label + '</button></div></form>';
   dialog.setAttribute("aria-labelledby", "modal-title");
-  dialog.querySelector("form").addEventListener("submit", event => {
+  const form = dialog.querySelector("form");
+  const snapshot = () => JSON.stringify([...new FormData(form).entries()]);
+  form.dataset.initial = snapshot();
+  form.addEventListener("input", () => { form.dataset.dirty = snapshot() === form.dataset.initial ? "false" : "true"; });
+  form.addEventListener("change", () => { form.dataset.dirty = snapshot() === form.dataset.initial ? "false" : "true"; });
+  form.addEventListener("submit", event => {
     event.preventDefault();
     runForm(event.currentTarget, async data => {
       await submit(data);
+      form.dataset.dirty = "false";
       dialog.close();
       render();
     });
   });
+  dialog.oncancel = event => {
+    event.preventDefault();
+    closeModal();
+  };
   dialog.showModal();
   repaint();
 }
+
+function closeModal() {
+  const form = dialog.querySelector("#modal-form");
+  if (form?.dataset.dirty === "true" && !window.confirm("Discard your unsaved changes?")) return;
+  dialog.close();
+}
+
+window.addEventListener("beforeunload", event => {
+  if (dialog.open && dialog.querySelector("#modal-form")?.dataset.dirty === "true") {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+});
 
 async function runForm(form, submit) {
   const error = form.querySelector(".error");
@@ -689,11 +737,11 @@ function editClient(client) {
   const fields = input("Client name", "name", c.name, "required maxlength=180", "text", "wide") +
     input("Place", "place", c.place, "required maxlength=180") +
     input("Consumer number", "consumer", c.consumer, "maxlength=180") +
-    input("Phone", "phone", c.phone, "maxlength=180", "tel") +
-    input("Email", "email", c.email, "maxlength=180", "email") +
+    input("Phone", "phone", c.phone, "maxlength=180 inputmode=tel autocomplete=tel", "tel") +
+    input("Email", "email", c.email, "maxlength=180 inputmode=email autocomplete=email", "email") +
     input("Address", "address", c.address, "maxlength=4000") +
     input("Plant capacity (kW)", "capacity", c.capacity === undefined ? "" : c.capacity / 1000,
-      'min="0" max="10000" step="0.001"', "number") +
+      'min="0" max="10000" step="0.001" inputmode=decimal', "number") +
     selectField("Work stage", "stage", stageOptions, c.stage || state.session.stages[0]) +
     selectField("Payment mode", "mode", state.session.modes, c.mode || "Bank Transfer") +
     input("Panel specifications", "panel", c.panel, "maxlength=180") +
@@ -701,10 +749,9 @@ function editClient(client) {
     '<label class="wide"><span>Notes</span><textarea class="text-input" name="notes" rows="3" maxlength="4000">' + esc(c.notes) + '</textarea></label>' +
     '<div class="form-divider wide" role="separator" aria-label="Financial details"></div>' +
     input("Contract value (₹)", "contract", c.contract === undefined ? "" : paiseInput(c.contract),
-      'min="0" max="100000000000" step="0.01"', "number") +
+      'min="0" max="100000000000" step="0.01" inputmode=decimal', "number") +
     input("DiSun Rate (₹)", "disunRate", rateConfigured ? paiseInput(c.disunRate) : "",
-      'min="0" max="100000000000" step="0.01" aria-describedby="disun-rate-help"', "number") +
-    '<p class="note wide" id="disun-rate-help">Leave blank if the supplier rate is not configured. Enter 0.00 to record a confirmed zero rate.</p>';
+      'min="0" max="100000000000" step="0.01" inputmode=decimal', "number");
   openModal(client ? "Edit client" : "Add client", fields, async data => {
     const change = { ...c, ...Object.fromEntries(data) };
     change.capacity = Math.round(Number(change.capacity) * 1000);
@@ -725,7 +772,7 @@ function editEntry(client, index) {
   openModal(index === undefined ? "Add entry" : "Edit entry",
     input("Description", "label", entry.label, "required maxlength=180") +
     input("Amount (₹)", "amount", entry.amount === undefined ? "" : paiseInput(entry.amount),
-      'required min="0.01" max="100000000000" step="0.01"', "number") +
+      'required min="0.01" max="100000000000" step="0.01" inputmode=decimal', "number") +
     input("Date", "date", entry.date || today(), "required", "date"),
     async data => {
       const list = [...client[type]];
@@ -915,7 +962,19 @@ document.addEventListener("click", async event => {
       render();
     } else if (action === "new-client") editClient();
     else if (action === "edit-client") editClient(client);
-    else if (action === "close") dialog.close();
+    else if (action === "close") closeModal();
+    else if (action === "bottom-dashboard") {
+      setMenuOpen(false);
+      location.hash = "dashboard";
+    } else if (action === "bottom-clients") {
+      setMenuOpen(false);
+      location.hash = "home";
+    } else if (action === "bottom-add") {
+      editClient();
+    } else if (action === "bottom-archive") {
+      setMenuOpen(false);
+      location.hash = "archive";
+    }
     else if (action === "toggle-archive") {
       const verb = client.archived ? "Restore" : "Archive";
       confirmChange(verb + " client", verb + " " + client.name + "?", async () => {

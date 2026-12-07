@@ -13,6 +13,7 @@ from psycopg.rows import dict_row
 import sys
 import time
 import unicodedata
+from io import BytesIO
 from contextlib import contextmanager
 from datetime import datetime, date, timezone
 from http.cookies import SimpleCookie
@@ -20,6 +21,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, quote, parse_qs
 from zoneinfo import ZoneInfo
+
+from PIL import Image, UnidentifiedImageError
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 
 ROOT = Path(__file__).resolve().parent
 DATABASE_URL = os.environ.get("DATABASE_URL")
@@ -39,6 +44,8 @@ DOCUMENTS = [name for _, section in DOCUMENT_SECTIONS for name in section]
 FIELDS = ["name", "place", "phone", "consumer", "email", "address", "panel", "inverter", "notes"]
 MAX_MONEY = 10000000000000
 MAX_DOCUMENT_BYTES = 3 * 1024 * 1024
+MAX_IMAGE_PIXELS = 40_000_000
+MAX_IMAGE_DIMENSION = 10000
 DOCUMENT_TYPES = {
     ".pdf": ("application/pdf", lambda data: data.startswith(b"%PDF-") and b"%%EOF" in data[-2048:]),
     ".jpg": ("image/jpeg", lambda data: data.startswith(b"\xff\xd8\xff") and b"\xff\xd9" in data[-16:]),
@@ -210,6 +217,42 @@ def validate_document(name, content):
     mime, signature = kind
     if not signature(content):
         raise ValueError("The file contents do not match the selected document type.")
+    if mime == "application/pdf":
+        try:
+            reader = PdfReader(BytesIO(content), strict=True)
+            if reader.is_encrypted:
+                raise ValueError("Encrypted PDFs are not accepted.")
+            if len(reader.pages) > 200:
+                raise ValueError("This PDF has too many pages.")
+            active_markers = ("/JavaScript", "/JS", "/OpenAction", "/AA")
+            if any(marker in str(reader.trailer) or marker in str(reader.root_object)
+                   for marker in active_markers):
+                raise ValueError("PDF active content is not accepted.")
+            for page in reader.pages:
+                page_obj = page.get_object()
+                text = str(page_obj)
+                if any(marker in text for marker in active_markers):
+                    raise ValueError("PDF active content is not accepted.")
+        except ValueError:
+            raise
+        except (PdfReadError, ValueError, OSError, EOFError, RecursionError):
+            raise ValueError("The PDF is malformed or unreadable.")
+    else:
+        expected_format = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}[mime]
+        try:
+            with Image.open(BytesIO(content)) as image:
+                if image.format != expected_format:
+                    raise ValueError("The file contents do not match the selected document type.")
+                width, height = image.size
+                if width < 1 or height < 1 or width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
+                    raise ValueError("This image has unsupported dimensions.")
+                if width * height > MAX_IMAGE_PIXELS:
+                    raise ValueError("This image is too large to process safely.")
+                image.verify()
+            with Image.open(BytesIO(content)) as image:
+                image.load()
+        except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError, EOFError):
+            raise ValueError("The image is malformed or unreadable.")
     return safe_name, mime
 
 class Handler(BaseHTTPRequestHandler):
@@ -399,6 +442,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Refresh the client and try the upload again.")
                 row = db.execute("SELECT * FROM clients WHERE id=%s FOR UPDATE", (client_id,)).fetchone()
                 if row["rev"] != expected_rev:
+                    db.rollback()
                     return self.error(409, "This client changed in another session. Refresh and try again.")
                 body = json.loads(row["body"])
                 collected = body.get("collectedDocuments", [])
@@ -407,16 +451,21 @@ class Handler(BaseHTTPRequestHandler):
                 body["collectedDocuments"] = collected
                 stamp = now()
                 uploaded_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-                doc = db.execute(
-                    "INSERT INTO docs(client,name,data,checklist_key,mime_type,uploaded_at,size) "
-                    "VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id",
-                    (client_id, name, content, checklist_key, mime, uploaded_at, len(content)),
-                ).fetchone()
-                change = db.execute(
-                    "UPDATE clients SET body=%s,rev=rev+1,updated=%s WHERE id=%s AND rev=%s",
-                    (json.dumps(body), stamp, client_id, expected_rev),
-                )
+                try:
+                    doc = db.execute(
+                        "INSERT INTO docs(client,name,data,checklist_key,mime_type,uploaded_at,size) "
+                        "VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                        (client_id, name, content, checklist_key, mime, uploaded_at, len(content)),
+                    ).fetchone()
+                    change = db.execute(
+                        "UPDATE clients SET body=%s,rev=rev+1,updated=%s WHERE id=%s AND rev=%s",
+                        (json.dumps(body), stamp, client_id, expected_rev),
+                    )
+                except Exception:
+                    db.rollback()
+                    raise
                 if not change.rowcount:
+                    db.rollback()
                     return self.error(409, "This client changed in another session. Refresh and try again.")
                 updated = db.execute("SELECT * FROM clients WHERE id=%s", (client_id,)).fetchone()
                 db.commit()

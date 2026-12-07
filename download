@@ -1,8 +1,0 @@
-.venv/
-.vercel/
-__pycache__/
-.env
-.env.*
-*.sqlite*
-*.db
-private/
