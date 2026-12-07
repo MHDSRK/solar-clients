@@ -1,10 +1,13 @@
 import csv
 import io
 import unittest
+from io import BytesIO
 from contextlib import contextmanager
 from unittest.mock import patch
 
 import disun_core
+from PIL import Image
+from pypdf import PdfWriter
 
 
 def client_data(**overrides):
@@ -29,6 +32,20 @@ def client_data(**overrides):
     }
     data.update(overrides)
     return data
+
+
+def genuine_image(format_name):
+    output = BytesIO()
+    Image.new("RGB", (16, 16), (30, 120, 220)).save(output, format=format_name)
+    return output.getvalue()
+
+
+def genuine_pdf():
+    output = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.write(output)
+    return output.getvalue()
 
 
 class FinancialTests(unittest.TestCase):
@@ -113,15 +130,10 @@ class ClientCompatibilityTests(unittest.TestCase):
 
 class DocumentValidationTests(unittest.TestCase):
     def test_valid_document_signatures_and_filename_sanitization(self):
-        pdf = b"%PDF-1.7\nbody\n%%EOF"
-        jpeg = b"\xff\xd8\xff" + b"image-data" + b"\xff\xd9"
-        png = (
-            b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" +
-            (1).to_bytes(4, "big") + (1).to_bytes(4, "big") +
-            bytes((8, 2, 0, 0, 0)) + b"\x00" * 4 +
-            b"\x00\x00\x00\x00IEND" + b"\x00" * 4
-        )
-        webp = b"RIFF" + (12).to_bytes(4, "little") + b"WEBPVP8 " + b"\x00" * 4
+        pdf = genuine_pdf()
+        jpeg = genuine_image("JPEG")
+        png = genuine_image("PNG")
+        webp = genuine_image("WEBP")
         cases = [
             ("C:\\upload\\scan.PDF", pdf, "scan.PDF", "application/pdf"),
             ("scan.jpeg", jpeg, "scan.jpeg", "image/jpeg"),
@@ -136,9 +148,10 @@ class DocumentValidationTests(unittest.TestCase):
         invalid = [
             ("scan.svg", b"<svg></svg>"),
             ("scan.pdf", b"%PDF-1.7 without end marker"),
-            ("scan.png", b"%PDF-1.7\n%%EOF"),
-            ("scan.jpg", b""),
+            ("scan.png", genuine_pdf()),
+            ("scan.jpg", b"\xff\xd8\xfftruncated"),
             ("scan.pdf", b"%PDF-" + b"x" * disun_core.MAX_DOCUMENT_BYTES),
+            ("scan.png", genuine_image("PNG")[:-20]),
         ]
         for filename, content in invalid:
             with self.subTest(filename=filename), self.assertRaises(ValueError):
@@ -146,6 +159,20 @@ class DocumentValidationTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             disun_core.validate_document("bad\r\nname.pdf", b"%PDF-1.7\n%%EOF")
+
+    def test_rejects_encrypted_pdf_and_valid_signature_with_invalid_structure(self):
+        encrypted_output = BytesIO()
+        writer = PdfWriter()
+        writer.add_blank_page(width=72, height=72)
+        writer.encrypt("test-password")
+        writer.write(encrypted_output)
+        with self.assertRaisesRegex(ValueError, "Encrypted PDFs"):
+            disun_core.validate_document("secure.pdf", encrypted_output.getvalue())
+
+        jpeg = bytearray(genuine_image("JPEG"))
+        jpeg[200:] = b""
+        with self.assertRaises(ValueError):
+            disun_core.validate_document("truncated.jpg", bytes(jpeg))
 
 
 class MigrationTests(unittest.TestCase):

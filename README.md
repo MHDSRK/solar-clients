@@ -54,6 +54,7 @@ The login page is reachable at the deployment URL. Client data, documents, and e
 - PostgreSQL stores client records, sessions, and uploaded document bytes. New attachments are linked to a checklist item with validated MIME type, size, and upload time. Existing attachments remain intact and unclassified until a user uploads a new, linked file; their checklist category is never guessed from the filename. Include the database in your backup plan.
 - DiSun Rate and Paid to DiSun are stored as integer paise inside each client's JSON record. Legacy clients without these values load with a zero rate marked as unconfigured. Net profit/loss is customer payments received minus DiSun Rate and ordinary project expenses; Paid to DiSun only changes the supplier balance.
 - The previous Cloud preview uses SQLite. Its demo records and credentials are intentionally absent from this package. GitHub and Vercel deploy the code, while your database stores your records.
+- Image structure validation uses pinned Pillow; PDF structure and encryption validation uses pinned pypdf. These dependencies verify decodeability and structure, not malware.
 
 ## Document schema migration
 
@@ -67,3 +68,17 @@ Fresh databases get the current document columns when the tables are created. Ex
 The application does not run this migration automatically. Do not point the command at production unless you have explicitly approved that operation and completed a backup.
 
 For local testing only, set `DISUN_LOCAL_HTTP=1` and run `flask --app app run` after provisioning the database and account.
+
+## Safe corrective deployment
+
+No migration or deployment is automatic. Before applying this version to an existing database:
+
+1. Confirm the deployment is being built from an approved branch and commit.
+2. Back up the PostgreSQL database and test the migration against an isolated/restored copy.
+3. Set `DATABASE_URL` only for the isolated or approved database, never the production database during development.
+4. Run `python disun_core.py migrate-documents`.
+5. Verify legacy clients and attachments remain unchanged and that the migration remains repeatable.
+6. Deploy the application only after migration verification succeeds.
+7. Verify login, document upload/download, mobile navigation and financial calculations with synthetic data.
+
+Pillow and pypdf dependencies are installed from pinned versions in `requirements.txt`. Vercel build and function limits should be checked against the deployed package before enabling document uploads at production scale.
