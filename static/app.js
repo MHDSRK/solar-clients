@@ -130,8 +130,8 @@ function shell(content, title) {
   const nav = (page, label, glyph) => '<button type="button" class="menu-item" role="menuitem" data-act="' + page + '"' +
     (state.page === page || (state.page === "detail" && page === state.origin) ? ' aria-current="page"' : "") +
     '>' + icon(glyph) + '<span>' + label + '</span></button>';
-  return '<div class="shell"><aside class="sidebar">' + brandIcon + '</aside><div><header class="topbar"><div class="crumb"><span class="muted">Workspace</span><span>' + icon("chevron-right") +
-    '</span><strong>' + esc(title) + '</strong></div><div class="tools"><div class="profile-menu-anchor"><button type="button" class="avatar-trigger" data-act="profile-menu" aria-label="Open account menu" aria-haspopup="menu" aria-expanded="' + state.menuOpen + '" aria-controls="profile-menu">' +
+  return '<div class="shell"><aside class="sidebar">' + brandIcon + '</aside><div><header class="topbar"><div class="crumb"><strong>' + esc(title) +
+    '</strong></div><div class="tools"><div class="profile-menu-anchor"><button type="button" class="avatar-trigger" data-act="profile-menu" aria-label="Open account menu" aria-haspopup="menu" aria-expanded="' + state.menuOpen + '" aria-controls="profile-menu">' +
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="8" r="3.5" fill="currentColor" stroke="none"></circle><path d="M4.8 19.2a8 8 0 0 1 14.4 0A9.8 9.8 0 0 1 12 22a9.8 9.8 0 0 1-7.2-2.8Z" fill="currentColor" stroke="none"></path></svg></button>' +
     '<div class="profile-menu" id="profile-menu" role="menu" aria-label="Account menu"' + (state.menuOpen ? "" : " hidden") + '>' +
     '<div class="menu-account">MHD SRK<small>Administrator</small></div>' +
@@ -264,13 +264,8 @@ function supplierBalanceLabel(balance) {
 }
 function supplierSummary(client) {
   const amounts = totals(client);
-  const possibleDuplicates = client.expenses.filter(entry => /\b(?:disun|supplier|vendor)\b/i.test(entry.label));
   const rateValue = client.disunRateConfigured ? money(amounts.disunRate) : "Not configured";
   const balanceValue = client.disunRateConfigured ? supplierBalanceLabel(amounts.balanceToDisun) : "Rate not configured";
-  const duplicateNotice = possibleDuplicates.length
-    ? '<p class="note financial-warning" role="note">Review these existing expenses for possible DiSun cost duplicates: ' +
-      possibleDuplicates.map(entry => esc(entry.label)).join(", ") + '.</p>'
-    : "";
   return '<section class="panel supplier-panel"><div class="panel-head"><div><h2>DiSun supplier summary</h2>' +
     '<p class="sub">Supplier payments are tracked separately; do not enter them again as ordinary expenses.</p></div></div>' +
     '<div class="supplier-grid"><label><span>DiSun Rate (₹)</span><output class="readonly-value">' + rateValue + '</output></label>' +
@@ -278,10 +273,7 @@ function supplierSummary(client) {
     '<input class="text-input" id="paid-to-disun" name="paidToDisun" type="number" min="0" max="100000000000" step="0.01" required value="' +
     paiseInput(amounts.paidToDisun) + '"></label><button class="btn primary" type="submit">Save</button>' +
     '<p class="error" role="alert"></p></form><div class="supplier-balance-row"><span>Balance to DiSun</span>' +
-    '<output id="supplier-balance" aria-live="polite">' + balanceValue + '</output></div>' +
-    (!client.disunRateConfigured ? '<p class="note financial-warning supplier-warning" role="note">Set the DiSun Rate in Edit Client to calculate the supplier balance and verify profitability.</p>' : "") +
-    '<p class="note supplier-note">Balance = DiSun Rate − Paid to DiSun. An amount paid above the rate is shown as an advance.</p>' +
-    duplicateNotice + '</div></section>';
+    '<output id="supplier-balance" aria-live="polite">' + balanceValue + '</output></div></div></section>';
 }
 function documentList() {
   const client = current();
@@ -525,10 +517,6 @@ function detailView() {
   let content;
   if (state.tab === "overview") {
     const netTone = amounts.net > 0 ? "positive" : amounts.net < 0 ? "negative" : "neutral-value";
-    const financialNote = '<p class="note financial-note">Net profit / loss = customer payments received − DiSun Rate − other project expenses. ' +
-      'Paid to DiSun only changes the supplier balance and is not deducted again.</p>' +
-      (client.disunRateConfigured ? "" :
-        '<p class="note financial-warning" role="note">DiSun Rate is not configured. This client’s net result is provisional.</p>');
     content = '<div class="detail-grid">' +
       section("Information", detailPairs([
         ["Place", client.place], ["Consumer number", client.consumer],
@@ -542,7 +530,7 @@ function detailView() {
         ["Contract value", money(client.contract)], ["Payment mode", client.mode],
         ["Received", money(amounts.paid)], ["Outstanding", money(amounts.outstanding)],
         ["Expenses", money(amounts.spent)], ["Net profit / loss", money(amounts.net), { tone: netTone }],
-      ]) + financialNote) + '</div>';
+      ])) + '</div>';
   } else if (state.tab === "documents") {
     content = documentList();
   } else if (state.tab === "expenses") {
@@ -703,8 +691,7 @@ function editClient(client) {
     input("Contract value (₹)", "contract", c.contract === undefined ? "" : paiseInput(c.contract),
       'min="0" max="100000000000" step="0.01"', "number") +
     input("DiSun Rate (₹)", "disunRate", rateConfigured ? paiseInput(c.disunRate) : "",
-      'min="0" max="100000000000" step="0.01" aria-describedby="disun-rate-help"', "number") +
-    '<p class="note wide" id="disun-rate-help">Leave blank if the supplier rate is not configured. Enter 0.00 to record a confirmed zero rate.</p>';
+      'min="0" max="100000000000" step="0.01"', "number");
   openModal(client ? "Edit client" : "Add client", fields, async data => {
     const change = { ...c, ...Object.fromEntries(data) };
     change.capacity = Math.round(Number(change.capacity) * 1000);
