@@ -289,8 +289,7 @@ function supplierSummary(client) {
   const amounts = totals(client);
   const rateValue = client.disunRateConfigured ? money(amounts.disunRate) : "Not configured";
   const balanceValue = client.disunRateConfigured ? supplierBalanceLabel(amounts.balanceToDisun) : "Rate not configured";
-  return '<section class="panel supplier-panel"><div class="panel-head"><div><h2>DiSun supplier summary</h2>' +
-    '<p class="sub">Supplier payments are tracked separately; do not enter them again as ordinary expenses.</p></div></div>' +
+  return '<section class="panel supplier-panel"><div class="panel-head"><div><h2>DiSun supplier summary</h2></div></div>' +
     '<div class="supplier-grid"><label><span>DiSun Rate (₹)</span><output class="readonly-value">' + rateValue + '</output></label>' +
     '<form id="paid-disun-form" data-rate="' + amounts.disunRate + '"><label><span>Paid to DiSun (₹)</span>' +
     '<input class="text-input" id="paid-to-disun" name="paidToDisun" type="number" inputmode="decimal" min="0" max="100000000000" step="0.01" required value="' +
