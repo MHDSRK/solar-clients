@@ -71,6 +71,45 @@ class FinancialTests(unittest.TestCase):
                 self.assertEqual(result["balanceToDisun"], (rate - paid_to_disun) * 100)
                 self.assertEqual(result["outstanding"], max(0, contract - received) * 100)
 
+    def test_expected_profit_and_profit_match_approved_examples(self):
+        examples = [
+            (180000, 150000, 120000, 10000, 20000, 50000),
+            (180000, 180000, 120000, 10000, 50000, 50000),
+            (180000, 0, 120000, 10000, -130000, 50000),
+            (180000, 150000, 120000, 20000, 10000, 40000),
+            (120000, 120000, 120000, 10000, -10000, -10000),
+            (130000, 130000, 120000, 10000, 0, 0),
+        ]
+        for contract, received, rate, expenses, profit, expected in examples:
+            with self.subTest(contract=contract, received=received, expenses=expenses):
+                result = disun_core.financial_totals({
+                    "contract": contract * 100 + 25,
+                    "disunRate": rate * 100 + 10,
+                    "paidToDisun": 0,
+                    "payments": [{"amount": received * 100 + 5}],
+                    "expenses": [{"amount": expenses * 100 + 2}] if expenses else [],
+                })
+                self.assertEqual(result["net"], profit * 100 - 7)
+                self.assertEqual(result["expectedFinalProfit"], expected * 100 + 13)
+                changed_payments = disun_core.financial_totals({
+                    "contract": contract * 100 + 25,
+                    "disunRate": rate * 100 + 10,
+                    "paidToDisun": 0,
+                    "payments": [{"amount": (received + 1) * 100 + 5}],
+                    "expenses": [{"amount": expenses * 100 + 2}] if expenses else [],
+                })
+                self.assertEqual(changed_payments["expectedFinalProfit"], result["expectedFinalProfit"])
+                self.assertEqual(changed_payments["net"], result["net"] + 100)
+                result_with_supplier_payment = disun_core.financial_totals({
+                    "contract": contract * 100 + 25,
+                    "disunRate": rate * 100 + 10,
+                    "paidToDisun": 99999999,
+                    "payments": [{"amount": received * 100 + 5}],
+                    "expenses": [{"amount": expenses * 100 + 2}] if expenses else [],
+                })
+                self.assertEqual(result_with_supplier_payment["net"], result["net"])
+                self.assertEqual(result_with_supplier_payment["expectedFinalProfit"], result["expectedFinalProfit"])
+
     def test_csv_uses_the_same_financial_calculation(self):
         record = client_data(
             contract=18000000,
@@ -86,7 +125,9 @@ class FinancialTests(unittest.TestCase):
         rows = list(csv.reader(io.StringIO(handler.export([record]).decode("utf-8-sig"))))
         self.assertIn("DiSun Rate (INR)", rows[0])
         self.assertEqual(rows[1][11:16], ["120000.00", "Configured", "80000.00", "40000.00", "10000.00"])
-        self.assertEqual(rows[1][16], "20000.00")
+        self.assertIn("Profit / loss (INR)", rows[0])
+        self.assertIn("Expected final profit (INR)", rows[0])
+        self.assertEqual(rows[1][16:18], ["20000.00", "50000.00"])
 
 
 class ClientCompatibilityTests(unittest.TestCase):
