@@ -4,9 +4,34 @@ const app = document.querySelector("#app");
 const dialog = document.querySelector("#editor");
 const toast = document.querySelector("#toast");
 const filters = { search: "", stage: "", status: "", capacity: "", mode: "", sort: "entered" };
-const state = { clients: [], account: null, session: null, page: "home", tab: "overview", more: false, otherAdmin: false, menuOpen: false };
-const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2, minimumFractionDigits: 0 });
-const money = paise => currency.format(paise / 100);
+const state = {
+  clients: [], account: null, session: null, page: "home", tab: "overview", more: false,
+  otherAdmin: false, menuOpen: false, documents: [], documentsClientId: null,
+  documentsLoading: false, documentsRequestId: 0, uploadTarget: null, uploadingDoc: null,
+};
+const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
+const money = paise => {
+  const value = BigInt(paise || 0);
+  const absolute = value < 0n ? -value : value;
+  const rupees = absolute / 100n;
+  const fraction = absolute % 100n;
+  return (value < 0n ? "-" : "") + currency.format(Number(rupees)) +
+    (fraction ? "." + String(fraction).padStart(2, "0") : "");
+};
+const paiseInput = paise => {
+  const value = BigInt(paise || 0);
+  return String(value / 100n) + "." + String(value % 100n).padStart(2, "0");
+};
+function parseCurrencyPaise(raw, label = "Amount") {
+  const value = String(raw ?? "").trim();
+  if (value.length > 15 || !/^\d+(?:\.\d{1,2})?$/.test(value)) {
+    throw new Error(label + " must be a non-negative amount with up to two decimal places.");
+  }
+  const [whole, fraction = ""] = value.split(".");
+  const paise = BigInt(whole) * 100n + BigInt((fraction + "00").slice(0, 2));
+  if (paise > 10000000000000n) throw new Error(label + " exceeds the allowed maximum.");
+  return Number(paise);
+}
 const dateLabel = date => date ? date.slice(0, 10).split("-").reverse().join("/") : "—";
 const initials = name => name.split(/\s+/).slice(0, 2).map(word => word[0]).join("").toUpperCase();
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]);
@@ -33,7 +58,13 @@ const stageColorIndex = stage => {
 const totals = client => {
   const paid = client.payments.reduce((sum, entry) => sum + entry.amount, 0);
   const spent = client.expenses.reduce((sum, entry) => sum + entry.amount, 0);
-  return { paid, spent, outstanding: Math.max(0, client.contract - paid), net: paid - spent };
+  const disunRate = client.disunRate || 0;
+  const paidToDisun = client.paidToDisun || 0;
+  return {
+    paid, spent, outstanding: Math.max(0, client.contract - paid),
+    disunRate, paidToDisun, balanceToDisun: disunRate - paidToDisun,
+    net: paid - disunRate - spent,
+  };
 };
 const paymentStatus = (client, paid) => client.contract === 0 ? 3 : paid >= client.contract ? 0 : paid > 0 ? 1 : 2;
 const stageBadge = stage => {
@@ -66,14 +97,19 @@ async function api(path, method = "GET", payload) {
   const response = await fetch("/api" + path, { method, ...(payload === undefined ? {} : {
     headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)
   }) });
-  const data = await response.json();
+  const contentType = response.headers.get("Content-Type") || "";
+  const data = contentType.includes("application/json") ? await response.json() : {};
   if (response.status === 401 && path !== "/login") {
     state.account = null;
     state.clients = [];
     if (dialog.open) dialog.close();
     render();
   }
-  if (!response.ok) throw new Error(data.error || "The request failed.");
+  if (!response.ok) {
+    const error = new Error(data.error || "The request failed (HTTP " + response.status + ").");
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -108,10 +144,11 @@ function metrics(clients) {
     const amounts = totals(client);
     out.contract += client.contract;
     for (const key of ["paid", "outstanding", "spent", "net"]) out[key] += amounts[key];
+    if (!client.disunRateConfigured) out.unconfiguredRates++;
     if (["Finished", "Project Completed"].includes(client.stage)) out.completed++;
     if (!client.archived && !["Finished", "Project Completed", "On Hold", "Cancelled"].includes(client.stage)) out.active++;
     return out;
-  }, { contract: 0, paid: 0, outstanding: 0, spent: 0, net: 0, completed: 0, active: 0 });
+  }, { contract: 0, paid: 0, outstanding: 0, spent: 0, net: 0, unconfiguredRates: 0, completed: 0, active: 0 });
   const stats = [
     ["Total clients", clients.length, "users", "Includes archived clients"],
     ["Active projects", summary.active, "activity", "Currently underway"],
@@ -120,11 +157,14 @@ function metrics(clients) {
     ["Payments received", money(summary.paid), "wallet", "Collected to date"],
     ["Outstanding payments", money(summary.outstanding), "clock-3", "Remaining to collect"],
     ["Total expenses", money(summary.spent), "receipt", "Recorded project costs"],
-    ["Net profit / loss", money(summary.net), "trending-up", "Payments less expenses"]
+    ["Net profit / loss", money(summary.net), "trending-up",
+      summary.unconfiguredRates ? summary.unconfiguredRates + " client DiSun rate(s) not configured" :
+        "Payments received less DiSun rate and other expenses"]
   ];
   return '<section class="overview" aria-label="Dashboard summary">' + stats.map(([label, value, glyph, note], index) =>
     '<article class="stat ' + (index === 7 ? "hero" : "") + '"><div class="stat-top"><span>' + esc(label) + '</span><span class="stat-icon">' +
-    icon(glyph) + '</span></div><div class="stat-value">' + esc(value) + '</div><div class="stat-note">' + esc(note) + '</div></article>').join("") + '</section>';
+    icon(glyph) + '</span></div><div class="stat-value' + (index === 7 ? " " + (summary.net > 0 ? "positive" : summary.net < 0 ? "negative" : "neutral-value") : "") +
+    '">' + esc(value) + '</div><div class="stat-note">' + esc(note) + '</div></article>').join("") + '</section>';
 }
 
 function filteredClients() {
@@ -201,7 +241,10 @@ function dashboardView() {
 }
 
 function detailPairs(pairs) {
-  return '<dl class="details">' + pairs.map(([key, value]) => '<div><dt>' + esc(key) + '</dt><dd>' + esc(value || "—") + '</dd></div>').join("") + '</dl>';
+  return '<dl class="details">' + pairs.map(([key, value, options = {}]) =>
+    '<div' + (options.wide ? ' class="detail-wide"' : "") + '><dt>' + esc(key) + '</dt><dd' +
+    (options.tone ? ' class="' + options.tone + '"' : "") + '>' +
+    (options.html ? value : esc(value || "—")) + '</dd></div>').join("") + '</dl>';
 }
 function section(title, content) {
   return '<section class="panel"><div class="panel-head"><h2>' + title + '</h2></div>' + content + '</section>';
@@ -216,14 +259,261 @@ function entryList(client, type) {
     '</tbody></table></div>' : '<div class="empty">No ' + label + ' recorded.</div>';
   return '<section class="panel"><div class="panel-head"><h2>' + (type === "payments" ? "Payments" : "Expenses") + '</h2>' + button("add-entry", "Add entry", "plus", "primary") + '</div>' + content + '</section>';
 }
+function supplierBalanceLabel(balance) {
+  return balance < 0 ? money(-balance) + " advance" : money(balance);
+}
+function supplierSummary(client) {
+  const amounts = totals(client);
+  const possibleDuplicates = client.expenses.filter(entry => /\b(?:disun|supplier|vendor)\b/i.test(entry.label));
+  const rateValue = client.disunRateConfigured ? money(amounts.disunRate) : "Not configured";
+  const balanceValue = client.disunRateConfigured ? supplierBalanceLabel(amounts.balanceToDisun) : "Rate not configured";
+  const duplicateNotice = possibleDuplicates.length
+    ? '<p class="note financial-warning" role="note">Review these existing expenses for possible DiSun cost duplicates: ' +
+      possibleDuplicates.map(entry => esc(entry.label)).join(", ") + '.</p>'
+    : "";
+  return '<section class="panel supplier-panel"><div class="panel-head"><div><h2>DiSun supplier summary</h2>' +
+    '<p class="sub">Supplier payments are tracked separately; do not enter them again as ordinary expenses.</p></div></div>' +
+    '<div class="supplier-grid"><label><span>DiSun Rate (₹)</span><output class="readonly-value">' + rateValue + '</output></label>' +
+    '<form id="paid-disun-form" data-rate="' + amounts.disunRate + '"><label><span>Paid to DiSun (₹)</span>' +
+    '<input class="text-input" id="paid-to-disun" name="paidToDisun" type="number" min="0" max="100000000000" step="0.01" required value="' +
+    paiseInput(amounts.paidToDisun) + '"></label><button class="btn primary" type="submit">Save</button>' +
+    '<p class="error" role="alert"></p></form><div class="supplier-balance-row"><span>Balance to DiSun</span>' +
+    '<output id="supplier-balance" aria-live="polite">' + balanceValue + '</output></div>' +
+    (!client.disunRateConfigured ? '<p class="note financial-warning supplier-warning" role="note">Set the DiSun Rate in Edit Client to calculate the supplier balance and verify profitability.</p>' : "") +
+    '<p class="note supplier-note">Balance = DiSun Rate − Paid to DiSun. An amount paid above the rate is shown as an advance.</p>' +
+    duplicateNotice + '</div></section>';
+}
 function documentList() {
-  const collected = current().collectedDocuments || [];
-  return '<section class="panel"><div class="panel-head"><div><h2>Documents</h2><p class="sub">Tick each document once it has been collected.</p></div></div>' +
-    '<div class="document-groups">' + state.session.documents.map(([heading, names]) =>
-      '<section class="document-group"><h3>' + esc(heading) + '</h3><ul class="document-checklist">' +
-      names.map(name => '<li><label><input type="checkbox" data-document="' + esc(name) + '"' +
-        (collected.includes(name) ? " checked" : "") + '><span>' + esc(name) + '</span></label></li>').join("") +
-      '</ul></section>').join("") + '</div></section>';
+  const client = current();
+  const collected = client.collectedDocuments || [];
+  if (state.documentsLoading || state.documentsClientId !== client.id) {
+    return section("Documents", '<p class="note document-loading">Loading attachments…</p>');
+  }
+  const docs = state.documents || [];
+  const uploading = state.uploadingDoc?.clientId === client.id
+    ? '<p class="note upload-status" role="status">Uploading ' + esc(state.uploadingDoc.checklistKey) + '…</p>'
+    : "";
+  const rows = names => names.map(name => {
+    const attachments = docs.filter(doc => doc.checklist_key === name);
+    const controls = attachments.length
+      ? '<button type="button" class="document-file" data-act="attachments" data-document="' + esc(name) +
+        '" aria-label="View attachments for ' + esc(name) + '" title="View attachments">' + icon("file-text") +
+        '<span class="sr-only">' + attachments.length + (attachments.length === 1 ? " file" : " files") + '</span></button>' +
+        '<button type="button" class="document-download" data-act="download-attachments" data-document="' + esc(name) +
+        '" aria-label="Download attachments for ' + esc(name) + '" title="Download attachments">' + icon("download") + '</button>'
+      : "";
+    return '<li class="document-row"><label><input type="checkbox" data-document="' + esc(name) + '"' +
+      (collected.includes(name) ? " checked" : "") + '><span>' + esc(name) + '</span></label>' + controls +
+      '<button type="button" class="document-upload" data-act="upload-options" data-document="' + esc(name) +
+      '"' + (state.uploadingDoc ? ' disabled aria-disabled="true"' : "") +
+      '>' + icon("upload") + '<span>Upload</span></button></li>';
+  }).join("");
+  const groups = state.session.documents.map(([heading, names]) =>
+    '<section class="document-group"><h3>' + esc(heading) + '</h3><ul class="document-checklist">' +
+      rows(names) + '</ul></section>').join("");
+  const unclassified = docs.filter(doc => !doc.checklist_key);
+  const legacy = unclassified.length
+    ? '<section class="document-group unclassified-documents"><h3>Existing unclassified attachments</h3>' +
+      '<p class="note">These files predate document-to-checklist links. Their category has not been guessed.</p><ul class="document-checklist">' +
+      unclassified.map(doc => attachmentRow(doc)).join("") + '</ul></section>' : "";
+  return '<section class="panel"><div class="panel-head"><h2>Documents</h2></div>' + uploading +
+    '<div class="document-groups">' + groups + legacy + '</div></section>';
+}
+
+function attachmentRow(doc) {
+  const canPreview = Boolean(doc.mime_type);
+  return '<li class="document-row legacy-attachment"><span class="legacy-name">' + esc(doc.name) + '</span>' +
+    '<button type="button" class="document-file" data-act="' + (canPreview ? "view-attachment" : "download-attachment") + '" data-id="' + doc.id +
+    '" aria-label="' + (canPreview ? "View " : "Download ") + esc(doc.name) + '" title="' + (canPreview ? "View" : "Download") +
+    ' attachment">' + icon("file-text") + '</button>' +
+    '<button type="button" class="document-download" data-act="download-attachment" data-id="' + doc.id +
+    '" aria-label="Download ' + esc(doc.name) + '" title="Download attachment">' + icon("download") + '</button>' +
+    '<button type="button" class="document-delete" data-act="delete-attachment" data-id="' + doc.id +
+    '" aria-label="Delete ' + esc(doc.name) + '" title="Delete attachment">' + icon("trash-2") + '</button></li>';
+}
+
+function attachmentDialog(name, attachments) {
+  const host = document.querySelector("#attachment-dialog");
+  host.innerHTML = '<div class="modal-head"><h2 id="attachment-title">' + esc(name) + '</h2>' +
+    iconButton("close-attachments", "Close attachments", "x") + '</div><ul class="attachment-list">' +
+    attachments.map(doc => '<li><div class="attachment-name">' + icon("file-text") + '<span>' + esc(doc.name) +
+      '</span><small>' + formatFileSize(doc.size) + '</small></div><div class="attachment-actions">' +
+      '<button type="button" class="btn" data-act="view-attachment" data-id="' + doc.id + '">' + icon("eye") + 'View</button>' +
+      '<button type="button" class="btn" data-act="download-attachment" data-id="' + doc.id + '">' + icon("download") + 'Download</button>' +
+      '<button type="button" class="iconbtn" data-act="delete-attachment" data-id="' + doc.id + '" aria-label="Delete ' + esc(doc.name) +
+      '" title="Delete attachment">' + icon("trash-2") + '</button></div></li>').join("") +
+    '</ul>';
+  host.setAttribute("aria-labelledby", "attachment-title");
+  host.showModal();
+  repaint();
+}
+
+function formatFileSize(size) {
+  if (size < 1024) return size + " B";
+  if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
+  return (size / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+function attachmentUrl(id, download = false) {
+  const query = new URLSearchParams({ client_id: String(state.id) });
+  if (download) query.set("download", "1");
+  return "/api/documents/" + encodeURIComponent(id) + "?" + query.toString();
+}
+
+function openAttachment(doc, download = false) {
+  const url = attachmentUrl(doc.id, download);
+  if (download) {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "";
+    document.body.append(link);
+    link.click();
+    link.remove();
+  } else {
+    window.open(url, "_blank", "noopener");
+  }
+}
+
+const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
+const allowedDocumentName = /\.(pdf|jpe?g|png|webp)$/i;
+
+function showUploadOptions(checklistKey) {
+  const host = document.querySelector("#upload-options");
+  state.uploadTarget = { clientId: current().id, checklistKey };
+  host.innerHTML = '<div class="modal-head"><h2 id="upload-title">Add ' + esc(checklistKey) + ' file</h2>' +
+    iconButton("close-upload-options", "Close upload options", "x") + '</div><div class="upload-menu">' +
+    '<button type="button" class="btn" data-act="choose-upload">' + icon("folder-open") + 'Upload file</button>' +
+    '<button type="button" class="btn" data-act="choose-camera">' + icon("camera") + 'Camera</button>' +
+    '<p class="note">Camera capture depends on browser and device support. If unavailable, choose an image file.</p>' +
+    '<button type="button" class="btn" data-act="close-upload-options">Cancel</button>' +
+    '<input hidden id="upload-file-picker" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" aria-label="Select a document file">' +
+    '<input hidden id="camera-file-picker" type="file" accept="image/*" capture="environment" aria-label="Capture a document photo"></div>';
+  host.setAttribute("aria-labelledby", "upload-title");
+  host.showModal();
+  repaint();
+}
+
+async function loadImage(file) {
+  if ("createImageBitmap" in window) {
+    try {
+      return await createImageBitmap(file);
+    } catch (error) {
+      if (error.name !== "InvalidStateError" && error.name !== "NotSupportedError") throw error;
+    }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const image = await new Promise((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error("Could not read the camera image."));
+      element.src = url;
+    });
+    image.close = () => URL.revokeObjectURL(url);
+    return image;
+  } catch (error) {
+    URL.revokeObjectURL(url);
+    throw error;
+  }
+}
+
+function canvasBlob(canvas, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("Could not compress the camera image.")),
+      "image/jpeg", quality);
+  });
+}
+
+async function compressCameraImage(file) {
+  const image = await loadImage(file);
+  try {
+    let maxDimension = 3000;
+    while (maxDimension >= 1500) {
+      const scale = Math.min(1, maxDimension / Math.max(image.width, image.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Image compression is unavailable in this browser.");
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      for (const quality of [0.9, 0.84, 0.78, 0.72]) {
+        const blob = await canvasBlob(canvas, quality);
+        if (blob.size <= MAX_UPLOAD_BYTES) {
+          const baseName = file.name.replace(/\.[^.]+$/, "") || "camera-document";
+          return new File([blob], baseName + ".jpg", { type: "image/jpeg" });
+        }
+      }
+      maxDimension = Math.floor(maxDimension * 0.85);
+    }
+  } finally {
+    image.close?.();
+  }
+  throw new Error("This camera image is too large to compress clearly under the 3 MiB upload limit.");
+}
+
+async function fileBase64(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+}
+
+async function refreshClient(clientId) {
+  const latest = await api("/clients/" + clientId);
+  storeClient(latest);
+  return latest;
+}
+
+async function uploadDocument(file, isCamera) {
+  if (!file || !state.uploadTarget || state.uploadingDoc) return;
+  const target = state.uploadTarget;
+  const host = document.querySelector("#upload-options");
+  if (host.open) host.close();
+  state.uploadingDoc = target;
+  render();
+  try {
+    let upload = file;
+    if (!allowedDocumentName.test(upload.name)) {
+      throw new Error("Choose a PDF, JPEG, PNG, or WebP file.");
+    }
+    if (!upload.size) throw new Error("The selected file is empty.");
+    if (upload.size > MAX_UPLOAD_BYTES) {
+      if (isCamera && upload.type.startsWith("image/")) upload = await compressCameraImage(upload);
+      else if (/\.pdf$/i.test(upload.name)) throw new Error("This PDF exceeds the 3 MiB upload limit. PDFs are not compressed.");
+      else throw new Error("This file exceeds the 3 MiB upload limit.");
+    }
+    const client = state.clients.find(item => item.id === target.clientId);
+    if (!client) throw new Error("The client record is no longer available.");
+    const result = await api("/clients/" + target.clientId + "/documents", "POST", {
+      name: upload.name,
+      checklist_key: target.checklistKey,
+      rev: client.rev,
+      data: await fileBase64(upload),
+    });
+    storeClient(result.client);
+    if (state.documentsClientId === target.clientId) state.documents = [result.document, ...state.documents];
+    notify("Document uploaded and marked as collected.");
+  } catch (error) {
+    if (error.status === 409) {
+      try {
+        await refreshClient(target.clientId);
+        if (state.documentsClientId === target.clientId) {
+          state.documents = await api("/clients/" + target.clientId + "/documents");
+        }
+        notify("This client changed in another session. The latest data was loaded; try the upload again.");
+      } catch (refreshError) {
+        notify("Upload conflict; the latest client could not be reloaded: " + refreshError.message);
+      }
+    } else {
+      notify(error.message);
+    }
+  } finally {
+    state.uploadingDoc = null;
+    state.uploadTarget = null;
+    if (state.page === "detail" && state.id === target.clientId && state.tab === "documents") render();
+  }
 }
 function detailView() {
   const client = current();
@@ -234,14 +524,29 @@ function detailView() {
   const progress = paused ? 0 : Math.round(progressIndex / (state.session.stages.length - 1) * 100);
   let content;
   if (state.tab === "overview") {
+    const netTone = amounts.net > 0 ? "positive" : amounts.net < 0 ? "negative" : "neutral-value";
+    const financialNote = '<p class="note financial-note">Net profit / loss = customer payments received − DiSun Rate − other project expenses. ' +
+      'Paid to DiSun only changes the supplier balance and is not deducted again.</p>' +
+      (client.disunRateConfigured ? "" :
+        '<p class="note financial-warning" role="note">DiSun Rate is not configured. This client’s net result is provisional.</p>');
     content = '<div class="detail-grid">' +
-      section("Client information", detailPairs([["Place", client.place], ["Phone", client.phone], ["Consumer number", client.consumer],
-        ["Email", client.email], ["Address", client.address], ["Last updated", dateLabel(client.updated)], ["Notes", client.notes]])) +
-      section("Plant specifications", detailPairs([["Capacity", client.capacity / 1000 + " kW"], ["Panels", client.panel], ["Inverter", client.inverter]])) +
-      section("Financial overview", detailPairs([["Contract value", money(client.contract)], ["Payment mode", client.mode], ["Received", money(amounts.paid)],
-        ["Outstanding", money(amounts.outstanding)], ["Expenses", money(amounts.spent)], ["Net profit / loss", money(amounts.net)]])) + '</div>';
+      section("Information", detailPairs([
+        ["Place", client.place], ["Consumer number", client.consumer],
+        ["Phone", client.phone], ["Email", client.email],
+        ["Address", client.address], ["Plant capacity (kW)", (client.capacity / 1000) + " kW"],
+        ["Work stage", stageBadge(client.stage), { html: true }], ["Paid Amount", money(amounts.paid)],
+        ["Panel specifications", client.panel], ["Inverter specifications", client.inverter],
+        ["Notes", client.notes, { wide: true }],
+      ])) +
+      section("Financial overview", detailPairs([
+        ["Contract value", money(client.contract)], ["Payment mode", client.mode],
+        ["Received", money(amounts.paid)], ["Outstanding", money(amounts.outstanding)],
+        ["Expenses", money(amounts.spent)], ["Net profit / loss", money(amounts.net), { tone: netTone }],
+      ]) + financialNote) + '</div>';
   } else if (state.tab === "documents") {
     content = documentList();
+  } else if (state.tab === "expenses") {
+    content = supplierSummary(client) + entryList(client, state.tab);
   } else {
     content = entryList(client, state.tab);
   }
@@ -321,8 +626,9 @@ function switchTheme() {
   document.querySelector('[data-act="theme"]').focus();
 }
 
-function input(label, name, value = "", attrs = "", type = "text") {
-  return '<label><span>' + label + '</span><input class="text-input" type="' + type + '" name="' + name + '" value="' + esc(value) + '" ' + attrs + '></label>';
+function input(label, name, value = "", attrs = "", type = "text", className = "") {
+  return '<label' + (className ? ' class="' + className + '"' : "") + '><span>' + label +
+    '</span><input class="text-input" type="' + type + '" name="' + name + '" value="' + esc(value) + '" ' + attrs + '></label>';
 }
 function selectField(label, key, choices, value) {
   return '<label><span>' + label + '</span><select class="text-input" name="' + key + '">' + options(choices, value) + '</select></label>';
@@ -364,27 +670,48 @@ function storeClient(client) {
   else state.clients.unshift(client);
 }
 async function saveClient(data) {
-  const saved = await api(data.id ? "/clients/" + data.id : "/clients", data.id ? "PUT" : "POST", data);
-  storeClient(saved);
-  return saved;
+  try {
+    const saved = await api(data.id ? "/clients/" + data.id : "/clients", data.id ? "PUT" : "POST", data);
+    storeClient(saved);
+    return saved;
+  } catch (error) {
+    if (error.status === 409 && data.id) {
+      await refreshClient(data.id);
+      throw new Error("This client changed in another session. The latest data was loaded; close and reopen the editor before retrying.");
+    }
+    throw error;
+  }
 }
 function editClient(client) {
   const c = client || {};
   const stageOptions = state.session.stages.includes(c.stage) || !c.stage ? state.session.stages : [c.stage, ...state.session.stages];
-  const fields = input("Client name", "name", c.name, "required maxlength=180") +
+  const rateConfigured = c.disunRateConfigured === true;
+  const fields = input("Client name", "name", c.name, "required maxlength=180", "text", "wide") +
     input("Place", "place", c.place, "required maxlength=180") +
-    input("Phone", "phone", c.phone, "maxlength=180", "tel") + input("Consumer number", "consumer", c.consumer, "maxlength=180") +
-    input("Email", "email", c.email, "maxlength=180", "email") + input("Address", "address", c.address, "maxlength=4000") +
-    input("Plant capacity (kW)", "capacity", c.capacity === undefined ? "" : c.capacity / 1000, 'min="0" max="10000" step="0.001"', "number") +
-    input("Contract value (₹)", "contract", c.contract === undefined ? "" : c.contract / 100, 'min="0" max="100000000000" step="0.01"', "number") +
+    input("Consumer number", "consumer", c.consumer, "maxlength=180") +
+    input("Phone", "phone", c.phone, "maxlength=180", "tel") +
+    input("Email", "email", c.email, "maxlength=180", "email") +
+    input("Address", "address", c.address, "maxlength=4000") +
+    input("Plant capacity (kW)", "capacity", c.capacity === undefined ? "" : c.capacity / 1000,
+      'min="0" max="10000" step="0.001"', "number") +
     selectField("Work stage", "stage", stageOptions, c.stage || state.session.stages[0]) +
     selectField("Payment mode", "mode", state.session.modes, c.mode || "Bank Transfer") +
-    input("Panel specifications", "panel", c.panel, "maxlength=180") + input("Inverter specifications", "inverter", c.inverter, "maxlength=180") +
-    '<label class="wide"><span>Notes</span><textarea class="text-input" name="notes" rows="3" maxlength="4000">' + esc(c.notes) + '</textarea></label>';
+    input("Panel specifications", "panel", c.panel, "maxlength=180") +
+    input("Inverter specifications", "inverter", c.inverter, "maxlength=180") +
+    '<label class="wide"><span>Notes</span><textarea class="text-input" name="notes" rows="3" maxlength="4000">' + esc(c.notes) + '</textarea></label>' +
+    '<div class="form-divider wide" role="separator" aria-label="Financial details"></div>' +
+    input("Contract value (₹)", "contract", c.contract === undefined ? "" : paiseInput(c.contract),
+      'min="0" max="100000000000" step="0.01"', "number") +
+    input("DiSun Rate (₹)", "disunRate", rateConfigured ? paiseInput(c.disunRate) : "",
+      'min="0" max="100000000000" step="0.01" aria-describedby="disun-rate-help"', "number") +
+    '<p class="note wide" id="disun-rate-help">Leave blank if the supplier rate is not configured. Enter 0.00 to record a confirmed zero rate.</p>';
   openModal(client ? "Edit client" : "Add client", fields, async data => {
     const change = { ...c, ...Object.fromEntries(data) };
     change.capacity = Math.round(Number(change.capacity) * 1000);
-    change.contract = Math.round(Number(change.contract) * 100);
+    change.contract = parseCurrencyPaise(String(change.contract).trim() || "0", "Contract value");
+    const disunRate = String(change.disunRate ?? "").trim();
+    change.disunRateConfigured = disunRate !== "";
+    change.disunRate = disunRate ? parseCurrencyPaise(disunRate, "DiSun Rate") : (c.disunRate || 0);
     const saved = await saveClient(change);
     if (!client) location.hash = "client-" + saved.id;
     notify(client ? "Client updated." : "Client added.");
@@ -397,12 +724,12 @@ function editEntry(client, index) {
   const entry = client[type][index] || {};
   openModal(index === undefined ? "Add entry" : "Edit entry",
     input("Description", "label", entry.label, "required maxlength=180") +
-    input("Amount (₹)", "amount", entry.amount === undefined ? "" : entry.amount / 100,
+    input("Amount (₹)", "amount", entry.amount === undefined ? "" : paiseInput(entry.amount),
       'required min="0.01" max="100000000000" step="0.01"', "number") +
     input("Date", "date", entry.date || today(), "required", "date"),
     async data => {
       const list = [...client[type]];
-      const item = { label: data.get("label"), amount: Math.round(Number(data.get("amount")) * 100), date: data.get("date") };
+      const item = { label: data.get("label"), amount: parseCurrencyPaise(data.get("amount"), "Amount"), date: data.get("date") };
       if (index === undefined) list.push(item);
       else list[index] = item;
       await saveClient({ ...client, [type]: list });
@@ -410,16 +737,63 @@ function editEntry(client, index) {
     }, "Save entry");
 }
 
+async function loadDocuments(clientId) {
+    const requestId = ++state.documentsRequestId;
+    state.documentsClientId = clientId;
+    state.documentsLoading = true;
+    state.documents = [];
+    render();
+    try {
+      const documents = await api("/clients/" + clientId + "/documents");
+      if (requestId === state.documentsRequestId && state.page === "detail" &&
+          state.id === clientId && state.tab === "documents") state.documents = documents;
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      if (requestId === state.documentsRequestId) {
+        state.documentsLoading = false;
+        if (state.page === "detail" && state.id === clientId && state.tab === "documents") render();
+      }
+    }
+}
+
 function confirmChange(title, explanation, action, label) {
   openModal(title, '<p class="note wide">' + esc(explanation) + '</p>', action, label);
 }
 document.addEventListener("input", event => {
+  if (event.target.id === "paid-to-disun") {
+    const client = current();
+    const output = document.querySelector("#supplier-balance");
+    if (!client || !output) return;
+    if (!client.disunRateConfigured) {
+      output.textContent = "Rate not configured";
+      return;
+    }
+    try {
+      output.textContent = supplierBalanceLabel(client.disunRate - parseCurrencyPaise(event.target.value, "Paid to DiSun"));
+    } catch (error) {
+      output.textContent = error.message;
+    }
+    return;
+  }
   const field = event.target.dataset.filter;
   if (!field) return;
   filters[field] = event.target.value;
   updateList();
 });
 document.addEventListener("submit", event => {
+  if (event.target.id === "paid-disun-form") {
+    event.preventDefault();
+    const client = current();
+    if (!client) return;
+    runForm(event.target, async form => {
+      const paidToDisun = parseCurrencyPaise(form.get("paidToDisun"), "Paid to DiSun");
+      await saveClient({ ...client, paidToDisun });
+      notify("DiSun payment updated.");
+      render();
+    });
+    return;
+  }
   if (event.target.id !== "login-form") return;
   event.preventDefault();
   runForm(event.target, async form => {
@@ -430,14 +804,21 @@ document.addEventListener("submit", event => {
   });
 });
 document.addEventListener("change", async event => {
-  const checkbox = event.target.closest("[data-document]");
+  const filePicker = event.target;
+  if (filePicker.id === "upload-file-picker" || filePicker.id === "camera-file-picker") {
+    const file = filePicker.files?.[0];
+    filePicker.value = "";
+    if (file) await uploadDocument(file, filePicker.id === "camera-file-picker");
+    return;
+  }
+  const checkbox = event.target.closest('input[type="checkbox"][data-document]');
   if (!checkbox) return;
   const client = current();
   if (!client) return;
   const collected = new Set(client.collectedDocuments || []);
   if (checkbox.checked) collected.add(checkbox.dataset.document);
   else collected.delete(checkbox.dataset.document);
-  document.querySelectorAll("[data-document]").forEach(field => { field.disabled = true; });
+  document.querySelectorAll('input[type="checkbox"][data-document]').forEach(field => { field.disabled = true; });
   try {
     storeClient(await saveClient({...client, collectedDocuments: [...collected]}));
     render();
@@ -475,6 +856,31 @@ document.addEventListener("click", async event => {
       setMenuOpen(!state.menuOpen);
       if (state.menuOpen) document.querySelector('#profile-menu [role="menuitem"]').focus();
     } else if (action === "theme") switchTheme();
+    else if (action === "upload-options") {
+      if (!state.uploadingDoc) showUploadOptions(control.dataset.document);
+    } else if (action === "choose-upload") document.querySelector("#upload-file-picker").click();
+    else if (action === "choose-camera") document.querySelector("#camera-file-picker").click();
+    else if (action === "close-upload-options") document.querySelector("#upload-options").close();
+    else if (action === "close-attachments") document.querySelector("#attachment-dialog").close();
+    else if (action === "attachments" || action === "download-attachments") {
+      const attachments = state.documents.filter(doc => doc.checklist_key === control.dataset.document);
+      if (attachments.length === 1) openAttachment(attachments[0], action === "download-attachments");
+      else if (attachments.length > 1) attachmentDialog(control.dataset.document, attachments);
+    } else if (action === "view-attachment" || action === "download-attachment") {
+      const attachment = state.documents.find(doc => String(doc.id) === control.dataset.id);
+      if (attachment) openAttachment(attachment, action === "download-attachment" || !attachment.mime_type);
+    } else if (action === "delete-attachment") {
+      const attachment = state.documents.find(doc => String(doc.id) === control.dataset.id);
+      if (attachment) confirmChange("Delete attachment", "Permanently delete " + attachment.name + "? The document checklist status will not change.",
+        async () => {
+          await api("/documents/" + attachment.id, "DELETE", { client_id: state.id });
+          state.documents = state.documents.filter(doc => doc.id !== attachment.id);
+          const attachmentsDialog = document.querySelector("#attachment-dialog");
+          if (attachmentsDialog.open) attachmentsDialog.close();
+          render();
+          notify("Attachment deleted.");
+        }, "Delete attachment");
+    }
     else if (action === "password") {
       const field = document.querySelector("#password");
       field.type = field.type === "password" ? "text" : "password";
@@ -520,7 +926,8 @@ document.addEventListener("click", async event => {
     } else if (action === "tab") {
       if (state.page === "detail" && state.id === client.id) {
         state.tab = control.dataset.tab;
-        render();
+        if (state.tab === "documents") await loadDocuments(client.id);
+        else render();
         document.querySelector(".tabs .selected")?.focus();
       }
     } else if (action === "add-entry") editEntry(client);

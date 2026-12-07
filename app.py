@@ -12,7 +12,7 @@ app.config["MAX_CONTENT_LENGTH"] = 4_200_000
 
 class FlaskRequest(Handler):
     def __init__(self):
-        self.path = request.path
+        self.path = request.full_path.rstrip("?")
         self.command = request.method
         self.client_address = (request.remote_addr or "unknown", 0)
         if request.environ.get("REMOTE_ADDR") and request.headers.get("X-Vercel-Forwarded-For"):
