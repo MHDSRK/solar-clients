@@ -13,6 +13,7 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
 from PIL import Image
+from pypdf import PdfWriter
 
 import disun_core
 
@@ -73,6 +74,11 @@ class HandlerHarness(disun_core.Handler):
 
     def end_headers(self):
         pass
+
+
+class UnauthenticatedHandlerHarness(HandlerHarness):
+    def session(self):
+        return None, None
 
 
 @unittest.skipUnless(
@@ -189,7 +195,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
         handler = HandlerHarness(method, path, payload)
         context = database_context or self._database
         with patch.object(disun_core, "database", context):
-            handler.dispatch()
+            handler.route()
         return handler
 
     def _synthetic_png(self):
@@ -197,14 +203,24 @@ class DatabaseIntegrationTests(unittest.TestCase):
         Image.new("RGB", (4, 4), (30, 120, 220)).save(output, format="PNG")
         return output.getvalue()
 
+    def _synthetic_pdf(self):
+        output = BytesIO()
+        writer = PdfWriter()
+        writer.add_blank_page(width=72, height=72)
+        writer.write(output)
+        return output.getvalue()
+
     def _upload(self, revision, contents=None, filename="synthetic.png"):
+        return self._upload_for_key(revision, "PAN card", contents, filename)
+
+    def _upload_for_key(self, revision, checklist_key, contents=None, filename="synthetic.png"):
         contents = contents if contents is not None else self._synthetic_png()
         handler = self._handler(
             "POST",
             f"/api/clients/{self.client_id}/documents",
             {
                 "rev": revision,
-                "checklist_key": "PAN card",
+                "checklist_key": checklist_key,
                 "name": filename,
                 "data": base64.b64encode(contents).decode("ascii"),
             },
@@ -419,6 +435,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
         first, first_data = self._upload(1)
         self.assertEqual(first.status, 201)
         first_response = json.loads(first.wfile.getvalue())
+        self.assertEqual(first_response["document"]["checklist_key"], "PAN card")
         self.assertIn("PAN card", first_response["client"]["collectedDocuments"])
 
         second, second_data = self._upload(first_response["client"]["rev"])
@@ -431,6 +448,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
         )
         listed_documents = json.loads(listing.wfile.getvalue())
         self.assertEqual(len(listed_documents), 2)
+        self.assertEqual({doc["checklist_key"] for doc in listed_documents}, {"PAN card"})
 
         for document, contents in zip(
             (first_response["document"], second_response["document"]),
@@ -443,6 +461,14 @@ class DatabaseIntegrationTests(unittest.TestCase):
             self.assertEqual(download.status, 200)
             self.assertEqual(download.wfile.getvalue(), contents)
             self.assertEqual(download.response_headers["Content-Type"], "image/png")
+            self.assertTrue(download.response_headers["Content-Disposition"].startswith("inline;"))
+            file_download = self._handler(
+                "GET",
+                f"/api/documents/{document['id']}?client_id={self.client_id}&download=1",
+            )
+            self.assertEqual(file_download.status, 200)
+            self.assertEqual(file_download.wfile.getvalue(), contents)
+            self.assertTrue(file_download.response_headers["Content-Disposition"].startswith("attachment;"))
 
         with self._database() as connection:
             client_row = connection.execute(
@@ -450,6 +476,195 @@ class DatabaseIntegrationTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(client_row["rev"], 3)
         self.assertIn("PAN card", json.loads(client_row["body"])["collectedDocuments"])
+
+    def test_new_location_fields_create_update_and_retrieve_without_overwrite(self):
+        body = self._database_client_body()
+        body.update({
+            "localBody": "North Paravur Municipality",
+            "buildingNo": "A/009",
+            "wardNo": "007",
+        })
+        created = self._handler("POST", "/api/clients", body)
+        self.assertEqual(created.status, 201)
+        client_record = json.loads(created.wfile.getvalue())
+        self.assertEqual(client_record["localBody"], "North Paravur Municipality")
+        self.assertEqual(client_record["buildingNo"], "A/009")
+        self.assertEqual(client_record["wardNo"], "007")
+
+        updated = self._handler(
+            "PUT",
+            f"/api/clients/{client_record['id']}",
+            {"rev": client_record["rev"], "buildingNo": "Unit B/09"},
+        )
+        self.assertEqual(updated.status, 200)
+        fetched = self._handler("GET", f"/api/clients/{client_record['id']}")
+        fetched_record = json.loads(fetched.wfile.getvalue())
+        self.assertEqual(fetched_record["name"], body["name"])
+        self.assertEqual(fetched_record["localBody"], "North Paravur Municipality")
+        self.assertEqual(fetched_record["buildingNo"], "Unit B/09")
+        self.assertEqual(fetched_record["wardNo"], "007")
+
+        legacy = self._handler("GET", f"/api/clients/{self.client_id}")
+        legacy_record = json.loads(legacy.wfile.getvalue())
+        self.assertEqual(legacy_record["localBody"], "")
+        self.assertEqual(legacy_record["buildingNo"], "")
+        self.assertEqual(legacy_record["wardNo"], "")
+
+    def test_photo_checklist_supports_multiple_files_for_one_category(self):
+        self._migration()
+        first, _ = self._upload_for_key(1, "photo_solar_panels", filename="panel-1.png")
+        self.assertEqual(first.status, 201)
+        first_response = json.loads(first.wfile.getvalue())
+        second, _ = self._upload_for_key(
+            first_response["client"]["rev"],
+            "photo_solar_panels",
+            filename="panel-2.png",
+        )
+        self.assertEqual(second.status, 201)
+
+        listing = self._handler("GET", f"/api/clients/{self.client_id}/documents")
+        attachments = json.loads(listing.wfile.getvalue())
+        self.assertEqual(len(attachments), 2)
+        self.assertEqual({doc["checklist_key"] for doc in attachments}, {"photo_solar_panels"})
+        self.assertIn("photo_solar_panels", json.loads(second.wfile.getvalue())["client"]["collectedDocuments"])
+
+    def test_all_new_photo_categories_upload_and_auto_check(self):
+        self._migration()
+        keys = [
+            "photo_solar_panels",
+            "photo_inverter",
+            "photo_meter_mcb_dbs",
+            "photo_earthing",
+            "photo_lightning_protection",
+        ]
+        revision = 1
+        for index, key in enumerate(keys):
+            with self.subTest(key=key):
+                uploaded, _ = self._upload_for_key(revision, key, filename=f"photo-{index}.png")
+                self.assertEqual(uploaded.status, 201)
+                response = json.loads(uploaded.wfile.getvalue())
+                self.assertEqual(response["document"]["checklist_key"], key)
+                self.assertIn(key, response["client"]["collectedDocuments"])
+                revision = response["client"]["rev"]
+
+        listing = self._handler("GET", f"/api/clients/{self.client_id}/documents")
+        self.assertEqual(
+            {item["checklist_key"] for item in json.loads(listing.wfile.getvalue())},
+            set(keys),
+        )
+
+    def test_retired_mnre_attachments_remain_listable_but_cannot_be_uploaded(self):
+        self._migration()
+        contents = self._synthetic_png()
+        with self._database() as connection:
+            connection.execute(
+                "INSERT INTO docs(client,name,data,checklist_key) VALUES(%s,%s,%s,%s)",
+                (self.client_id, "legacy-mnre.png", contents, "Aadhaar card"),
+            )
+
+        listing = self._handler("GET", f"/api/clients/{self.client_id}/documents")
+        legacy_documents = json.loads(listing.wfile.getvalue())
+        self.assertEqual(len(legacy_documents), 1)
+        self.assertEqual(legacy_documents[0]["checklist_key"], "Aadhaar card")
+
+        rejected, _ = self._upload_for_key(1, "Aadhaar card", filename="new-mnre.png")
+        self.assertEqual(rejected.status, 400)
+        self.assertEqual(len(self._document_rows()), 1)
+
+    def test_missing_and_invalid_checklist_keys_are_rejected_without_changes(self):
+        self._migration()
+        original_body = self._database_client_body()
+        payload = {
+            "rev": 1,
+            "name": "synthetic.png",
+            "data": base64.b64encode(self._synthetic_png()).decode("ascii"),
+        }
+        cases = [
+            ("missing", {key: value for key, value in payload.items()}),
+            ("invalid", {**payload, "checklist_key": "Not a checklist item"}),
+        ]
+        for label, request in cases:
+            with self.subTest(key=label):
+                handler = self._handler(
+                    "POST", f"/api/clients/{self.client_id}/documents", request
+                )
+                self.assertEqual(handler.status, 400)
+                self.assertEqual(self._document_rows(), [])
+                self.assertEqual(self._database_client_body(), original_body)
+
+    def test_deleting_attachment_preserves_manually_checked_item(self):
+        self._migration()
+        manual = self._handler(
+            "PUT",
+            f"/api/clients/{self.client_id}",
+            {"rev": 1, "collectedDocuments": ["PAN card"]},
+        )
+        self.assertEqual(manual.status, 200)
+        upload, _ = self._upload(2)
+        self.assertEqual(upload.status, 201)
+        uploaded = json.loads(upload.wfile.getvalue())["document"]
+
+        deleted = self._handler(
+            "DELETE",
+            f"/api/documents/{uploaded['id']}",
+            {"client_id": self.client_id},
+        )
+        self.assertEqual(deleted.status, 200)
+        self.assertEqual(self._document_rows(), [])
+        self.assertIn("PAN card", self._database_client_body()["collectedDocuments"])
+
+    def test_cross_client_document_access_is_rejected(self):
+        self._migration()
+        upload, contents = self._upload(1)
+        document = json.loads(upload.wfile.getvalue())["document"]
+        with self._database() as connection:
+            other_client = connection.execute(
+                "INSERT INTO clients(created,updated,body) "
+                "SELECT created,updated,body FROM clients WHERE id=%s RETURNING id",
+                (self.client_id,),
+            ).fetchone()["id"]
+
+        viewed = self._handler(
+            "GET",
+            f"/api/documents/{document['id']}?client_id={other_client}",
+        )
+        deleted = self._handler(
+            "DELETE",
+            f"/api/documents/{document['id']}",
+            {"client_id": other_client},
+        )
+        self.assertEqual(viewed.status, 404)
+        self.assertEqual(deleted.status, 404)
+        rows = self._document_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["data"], contents)
+
+    def test_unauthenticated_document_upload_is_rejected(self):
+        handler = UnauthenticatedHandlerHarness(
+            "POST",
+            f"/api/clients/{self.client_id}/documents",
+            {"checklist_key": "PAN card"},
+        )
+        handler.route()
+        self.assertEqual(handler.status, 401)
+
+    def test_legacy_pdf_view_infers_validated_mime_without_changing_bytes(self):
+        self._migration()
+        contents = self._synthetic_pdf()
+        with self._database() as connection:
+            document_id = connection.execute(
+                "INSERT INTO docs(client,name,data) VALUES(%s,%s,%s) RETURNING id",
+                (self.client_id, "Adhar.pdf", contents),
+            ).fetchone()["id"]
+
+        viewed = self._handler(
+            "GET",
+            f"/api/documents/{document_id}?client_id={self.client_id}",
+        )
+        self.assertEqual(viewed.status, 200)
+        self.assertEqual(viewed.response_headers["Content-Type"], "application/pdf")
+        self.assertTrue(viewed.response_headers["Content-Disposition"].startswith("inline;"))
+        self.assertEqual(viewed.wfile.getvalue(), contents)
 
     def test_manual_checklist_completion_without_attachment(self):
         handler = self._handler(

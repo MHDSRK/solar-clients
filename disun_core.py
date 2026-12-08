@@ -35,15 +35,23 @@ STAGES = ["New Client", "Docs Collected", "Loan Applied", "Feasibility Booked",
           "Docs Submitted", "Inspection", "Meter Installed", "Finished"]
 MODES = ["Cash", "Bank Transfer", "UPI", "Cheque", "Loan", "Other"]
 DOCUMENT_SECTIONS = [
-    ("MNRE Registration", ["Aadhaar card", "PAN card", "Latest electricity bill",
-                           "Property/ownership proof", "Bank details", "Photo", "Geo Location"]),
     ("Loan Documents", ["Proposal", "Signed agreement", "Vender Papers"]),
     ("KSEB Submition", ["Anexure 1", "Anexure 2", "Anexure 3"]),
     ("Completion", ["Plant Photos", "Panels Sl.No", "Inverter Spec",
                     "Completion Certificate", "Loan Completion"]),
+    ("Photos", ["photo_solar_panels", "photo_inverter", "photo_meter_mcb_dbs",
+                "photo_earthing", "photo_lightning_protection"]),
 ]
 DOCUMENTS = [name for _, section in DOCUMENT_SECTIONS for name in section]
-FIELDS = ["name", "place", "phone", "consumer", "email", "address", "panel", "inverter", "notes"]
+RETIRED_DOCUMENTS = [
+    "Aadhaar card", "PAN card", "Latest electricity bill", "Property/ownership proof",
+    "Bank details", "Photo", "Geo Location",
+]
+ALL_DOCUMENTS = DOCUMENTS + RETIRED_DOCUMENTS
+FIELDS = [
+    "name", "place", "phone", "consumer", "email", "address", "localBody",
+    "buildingNo", "wardNo", "panel", "inverter", "notes",
+]
 MAX_MONEY = 10000000000000
 MAX_DOCUMENT_BYTES = 3 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
@@ -410,8 +418,8 @@ def clean(data, existing_stage=None, existing=None):
             raise ValueError("Select a valid " + key + ".")
     body["archived"] = data.get("archived") is True
     collected = data.get("collectedDocuments", [])
-    if (not isinstance(collected, list) or len(collected) > len(DOCUMENTS) or
-            any(not isinstance(item, str) or item not in DOCUMENTS for item in collected) or
+    if (not isinstance(collected, list) or len(collected) > len(ALL_DOCUMENTS) or
+            any(not isinstance(item, str) or item not in ALL_DOCUMENTS for item in collected) or
             len(set(collected)) != len(collected)):
         raise ValueError("Invalid document checklist.")
     body["collectedDocuments"] = collected
@@ -453,6 +461,8 @@ def clean(data, existing_stage=None, existing=None):
 
 def client(row):
     body = json.loads(row["body"])
+    for field in ("localBody", "buildingNo", "wardNo"):
+        body.setdefault(field, "")
     has_rate = "disunRate" in body
     configured = body.get("disunRateConfigured")
     body.setdefault("disunRate", 0)
@@ -684,7 +694,9 @@ class Handler(BaseHTTPRequestHandler):
         username, token = self.session()
         if method == "GET" and path == "/api/session":
             return self.send(200, dict(username=username, default=USERNAME, stages=STAGES, modes=MODES,
-                                       documents=DOCUMENT_SECTIONS, preview=False))
+                                       documents=DOCUMENT_SECTIONS,
+                                       archivedDocuments=[("Historical MNRE attachments", RETIRED_DOCUMENTS)],
+                                       preview=False))
         if not username:
             return self.error(401, "Sign in to continue.")
         if method == "POST" and path == "/api/logout":
@@ -726,7 +738,12 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("UPDATE clients SET updated=%s WHERE id=%s", (now(), row["client"]))
             if method == "GET":
                 allowed_mimes = {kind[0] for kind in DOCUMENT_TYPES.values()}
-                mime = row["mime_type"] if row["mime_type"] in allowed_mimes else "application/octet-stream"
+                mime = row["mime_type"] if row["mime_type"] in allowed_mimes else None
+                if mime is None:
+                    try:
+                        _, mime = validate_document(row["name"], row["data"])
+                    except ValueError:
+                        mime = "application/octet-stream"
                 disposition = "attachment" if query.get("download") == ["1"] or mime == "application/octet-stream" else "inline"
                 return self.send(200, row["data"], mime,
                                  [("Content-Disposition", disposition + "; filename*=UTF-8''" + quote(row["name"], safe=""))])

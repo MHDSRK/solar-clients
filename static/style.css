@@ -56,6 +56,7 @@
 .document-group+.document-group{border-top:1px solid var(--line)}
 .document-group h3{margin:0 0 6px;font-size:14px}
 .document-group .document-checklist{padding:0}
+.document-checklist-item+.document-checklist-item{border-top:1px solid var(--line)}
 .form-divider{height:1px;background:var(--line);margin:2px 0}
 .details .detail-wide{grid-column:1/-1}
 .details .expected-profit{border-top:1px solid var(--line);padding-top:12px}
@@ -88,16 +89,16 @@
 .document-upload{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;min-width:88px;min-height:40px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--paper);font-weight:600}
 .document-upload:hover{background:var(--soft);border-color:var(--muted)}
 .document-upload svg{width:16px;height:16px}
-.legacy-attachment{padding:3px 0}
-.legacy-name{flex:1;min-width:0;overflow-wrap:anywhere}
-.unclassified-documents .note{margin:0 0 8px}
-.attachment-list{list-style:none;padding:0 16px 12px;margin:0}
-.attachment-list li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
-.attachment-name{display:flex;align-items:center;gap:8px;min-width:0}
+.checklist-attachments{list-style:none;margin:0 0 8px 29px;padding:0}
+.checklist-attachment{display:flex;align-items:center;gap:8px;min-width:0;padding:4px 0}
+.attachment-name{display:flex;align-items:center;gap:7px;flex:1;min-width:0;color:var(--muted);font-size:12px}
 .attachment-name>span{min-width:0;overflow-wrap:anywhere}
 .attachment-name small{color:var(--muted);white-space:nowrap}
 .attachment-actions{display:flex;align-items:center;gap:6px;flex:none}
-.attachment-actions .btn{min-height:38px}
+.attachment-actions .iconbtn{width:34px;height:34px;min-height:34px}
+.attachment-actions .document-delete{color:var(--danger)}
+.legacy-attachments{padding:12px 0 8px;border-top:1px solid var(--line)}
+.legacy-attachments .note{margin-bottom:4px}
 .upload-menu{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:16px}
 .upload-menu .btn{justify-content:center;min-height:44px}
 .upload-menu [data-act="close-upload-options"]{grid-column:1/-1}
@@ -105,8 +106,8 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 @media(max-width:520px){
   .details,.form-grid,.supplier-grid{grid-template-columns:minmax(0,1fr)}
   .details .detail-wide,.wide,.supplier-balance-row{grid-column:1}
-  .attachment-list li{align-items:flex-start;flex-direction:column}
-  .attachment-actions{width:100%;justify-content:flex-end}
+  .checklist-attachment{align-items:flex-start}
+  .attachment-actions{gap:2px}
 }
 .panel.filterable{overflow:visible}
 .filter-menu-wrap{position:relative;flex:0 0 auto}
@@ -152,7 +153,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
   #editor form{max-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));display:flex;flex-direction:column}
   #editor .form-grid{overflow-y:auto;overscroll-behavior:contain;flex:1}
   #editor .modal-foot{position:sticky;bottom:0;z-index:2;background:var(--paper);padding-bottom:calc(12px + env(safe-area-inset-bottom))}
-  #upload-options,#attachment-dialog{width:100%;max-width:none;margin:auto 0 0;border-radius:16px 16px 0 0;border-left:0;border-right:0;border-bottom:0}
+  #upload-options{width:100%;max-width:none;margin:auto 0 0;border-radius:16px 16px 0 0;border-left:0;border-right:0;border-bottom:0}
   .upload-menu{padding:12px 16px calc(16px + env(safe-area-inset-bottom))}
   .upload-menu .btn{min-height:48px}
   .document-row{min-height:52px}
@@ -226,3 +227,14 @@ dialog::backdrop{background:#080b14cc}
 .progress-title>span:first-child{white-space:nowrap}
 .progress-title .current-stage{max-width:50%;min-width:0}
 .progress-title .badge-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.details.client-information{grid-template-columns:repeat(2,minmax(0,1fr))}
+.details.client-information>div{min-width:0}
+.details.client-information dt,.details.client-information dd{min-width:0;overflow-wrap:anywhere}
+.details.client-information .detail-wide{grid-column:1/-1}
+.document-upload{min-height:44px}
+.attachment-actions .iconbtn{width:44px;height:44px;min-height:44px}
+.historical-attachments{padding:12px 0 8px;border-top:1px solid var(--line)}
+.historical-attachments h3{margin:0 0 8px;font-size:14px}
+.historical-document h4{margin:8px 0 2px;font-size:12px;font-weight:600;color:var(--muted)}
+.upload-status{display:grid;gap:6px;padding:0 16px 12px;font-size:12px;color:var(--muted)}
+.upload-status progress{width:100%;height:8px;accent-color:var(--green)}
