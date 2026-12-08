@@ -578,6 +578,23 @@ def _write_xlsx_row(sheet, row_number, values):
         else:
             cell.font = Font(name="Aptos", size=10, color="192335")
 
+def _xlsx_attachment_filenames(filenames):
+    names = [str(filename) for filename in filenames]
+    value = "\n".join(names)
+    if len(value) <= 32767:
+        return value
+
+    omission_note = "[One or more filenames omitted: Excel cell limit is 32,767 characters]"
+    remaining = 32767 - len(omission_note)
+    included = []
+    for name in names:
+        separator_length = 1 if included else 0
+        if len(name) + separator_length > remaining:
+            break
+        included.append(name)
+        remaining -= len(name) + separator_length
+    return "\n".join(included + [omission_note])
+
 def client_export_xlsx(record, attachment_inventory):
     amounts = financial_totals(record)
     rate_configured = record.get("disunRateConfigured", "disunRate" in record)
@@ -657,7 +674,7 @@ def client_export_xlsx(record, attachment_inventory):
         is_complete = key in completed_documents
         _write_xlsx_row(documents, row_number, [
             section, DOCUMENT_LABELS.get(key, key), "Complete" if is_complete else "Pending",
-            item.get("count", 0), "\n".join(str(filename) for filename in filenames),
+            item.get("count", 0), _xlsx_attachment_filenames(filenames),
         ])
         status_cell = documents.cell(row_number, 3)
         status_cell.fill = PatternFill("solid", fgColor="E2F5EA" if is_complete else "FFF1D9")
@@ -1040,7 +1057,8 @@ class Handler(BaseHTTPRequestHandler):
     def export(self, clients):
         output = io.StringIO()
         writer = csv.writer(output)
-        writer.writerow(["Client", "Place", "Phone", "Consumer number", "Email", "Capacity (kW)", "Stage", "Payment mode",
+        writer.writerow(["Client", "Place", "Phone", "Consumer number", "Email", "Address", "Local body",
+                         "Building No.", "Ward No.", "Capacity (kW)", "Stage", "Payment mode",
                          "Contract (INR)", "Received (INR)", "Outstanding (INR)", "DiSun Rate (INR)",
                          "DiSun Rate Status", "Paid to DiSun (INR)", "Balance to DiSun (INR)",
                          "Other Expenses (INR)", "Profit / loss (INR)", "Expected final profit (INR)",
@@ -1050,6 +1068,7 @@ class Handler(BaseHTTPRequestHandler):
         for c in clients:
             amounts = financial_totals(c)
             writer.writerow([*[safe(c[k]) for k in ("name", "place", "phone", "consumer", "email")],
+                             *[safe(c.get(k, "")) for k in ("address", "localBody", "buildingNo", "wardNo")],
                              c["capacity"]/1000, safe(c["stage"]), safe(c["mode"]), rupees(c["contract"]),
                              rupees(amounts["received"]), rupees(amounts["outstanding"]),
                              rupees(amounts["disunRate"]),

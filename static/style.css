@@ -233,9 +233,22 @@ dialog::backdrop{background:#080b14cc}
 .document-upload{min-height:44px}
 .upload-status{display:grid;gap:6px;padding:0 16px 12px;font-size:12px;color:var(--muted)}
 .upload-status progress{width:100%;height:8px;accent-color:var(--green)}
-.detail-heading-actions{align-items:center}
-.client-action-pair{display:flex;gap:8px;flex:none}
-.client-action-pair .client-export,.client-action-pair [data-act="edit-client"]{min-height:44px}
+.detail-heading-actions{align-items:center;justify-content:flex-end;flex-wrap:nowrap;flex:none;margin-left:auto}
+.detail-heading-actions .detail-action{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:none;width:44px;min-width:44px;height:44px;min-height:44px;padding:0;border-radius:10px}
+.detail-heading-actions .detail-action svg{width:21px;height:21px}
+.detail-summary{width:100%;max-width:none;min-width:0;box-sizing:border-box;padding:12px 16px}
+.progress-label{display:flex;justify-content:space-between;align-items:center;gap:12px;min-width:0;margin:0 0 8px}
+.progress-title{flex:none;font-size:12px;font-weight:650;white-space:nowrap}
+.progress-state{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0}
+.progress-state .current-stage{max-width:min(200px,calc(100vw - 230px));min-width:0}
+.progress-state .badge-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.progress-percentage{flex:none;font-variant-numeric:tabular-nums;white-space:nowrap}
+.progress-indicator{width:100%;height:24px;box-sizing:border-box;overflow:visible;background:transparent;box-shadow:none}
+.progress-gradient{left:0;right:0;height:6px}
+.progress-thumb{width:18px;height:18px;border:2px solid var(--stage-color);outline:0;box-shadow:0 2px 6px #10192d44}
+.tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;overflow:hidden;width:100%;min-width:0}
+.tabs button{width:100%;min-width:0;padding:10px 3px;font-size:12px;text-align:center;overflow:hidden}
+@media(max-width:359px){.tabs button{padding-inline:1px;font-size:11px}}
 .upload-retry{display:grid;gap:8px;margin:0 16px 12px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--soft)}
 .upload-retry p{font-size:12px;font-weight:650}
 .upload-retry ul{display:grid;gap:6px;list-style:none;margin:0;padding:0}
@@ -244,4 +257,3 @@ dialog::backdrop{background:#080b14cc}
 .upload-retry li small{color:var(--muted)}
 .upload-retry-actions{display:flex;gap:8px;flex-wrap:wrap}
 .upload-retry-actions .btn{min-height:44px}
-.client-action-pair .btn{min-width:44px}

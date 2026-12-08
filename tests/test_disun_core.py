@@ -124,6 +124,10 @@ class FinancialTests(unittest.TestCase):
             disunRate=12000000,
             disunRateConfigured=True,
             paidToDisun=8000000,
+            address="=HYPERLINK(\"https://example.test\")",
+            localBody="മുനിസിപ്പാലിറ്റി",
+            buildingNo="A/009",
+            wardNo="007",
             payments=[{"amount": 15000000, "label": "Payment", "date": "2026-01-01"}],
             expenses=[{"amount": 1000000, "label": "Travel", "date": "2026-01-01"}],
         )
@@ -131,11 +135,14 @@ class FinancialTests(unittest.TestCase):
         handler = disun_core.Handler.__new__(disun_core.Handler)
         handler.send = lambda status, data, mime, headers: data
         rows = list(csv.reader(io.StringIO(handler.export([record]).decode("utf-8-sig"))))
+        self.assertEqual(rows[1][5:9], [
+            "'=HYPERLINK(\"https://example.test\")", "മുനിസിപ്പാലിറ്റി", "A/009", "007",
+        ])
         self.assertIn("DiSun Rate (INR)", rows[0])
-        self.assertEqual(rows[1][11:16], ["120000.00", "Configured", "80000.00", "40000.00", "10000.00"])
+        self.assertEqual(rows[1][15:20], ["120000.00", "Configured", "80000.00", "40000.00", "10000.00"])
         self.assertIn("Profit / loss (INR)", rows[0])
         self.assertIn("Expected final profit (INR)", rows[0])
-        self.assertEqual(rows[1][16:18], ["20000.00", "50000.00"])
+        self.assertEqual(rows[1][20:22], ["20000.00", "50000.00"])
 
 
 class ClientCompatibilityTests(unittest.TestCase):
@@ -450,6 +457,24 @@ class ClientExportTests(unittest.TestCase):
         totals = disun_core.financial_totals(record)
         self.assertEqual(totals["net"], 2000000)
         self.assertEqual(totals["expectedFinalProfit"], 5000000)
+
+    def test_attachment_filename_cell_limit_preserves_count_and_reports_omissions(self):
+        inventory = {
+            "Aadhaar card": {
+                "count": 5,
+                "filenames": ["aadhar.pdf", "x" * 32768, "later.pdf"],
+            },
+        }
+        workbook = load_workbook(
+            BytesIO(disun_core.client_export_xlsx(self.record, inventory)), data_only=False
+        )
+        self.assertEqual(workbook["Documents"]["D3"].value, 5)
+        filenames = workbook["Documents"]["E3"].value
+        self.assertLessEqual(len(filenames), 32767)
+        self.assertTrue(filenames.startswith("aadhar.pdf\n"))
+        self.assertIn("filenames omitted", filenames)
+        self.assertNotIn("later.pdf", filenames)
+        workbook.close()
 
     def test_negative_profit_uses_red_font_without_changing_the_amount(self):
         record = {**self.record, "disunRate": 20000000}

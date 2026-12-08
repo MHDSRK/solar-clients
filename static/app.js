@@ -655,9 +655,15 @@ function detailView() {
   const paused = !Number.isInteger(progressIndex) || progressIndex < 0 || progressIndex >= stageColors.length;
   const progress = paused ? 0 : Math.round(progressIndex / (state.session.stages.length - 1) * 100);
   const exporting = state.exportingClientId === client.id;
-  const exportButton = '<button type="button" class="btn client-export" data-act="export-client" aria-label="Export client workbook"' +
-    (exporting ? ' disabled aria-busy="true"' : "") + '>' + icon("download") +
-    (exporting ? "Exporting…" : "Export") + '</button>';
+  const archiveLabel = client.archived ? "Restore client" : "Archive client";
+  const archiveButton = '<button type="button" class="btn detail-action" data-act="toggle-archive" aria-label="' +
+    esc(archiveLabel) + '" title="' + esc(archiveLabel) + '">' + icon("archive") + '</button>';
+  const exportLabel = exporting ? "Exporting client workbook" : "Export client workbook";
+  const exportButton = '<button type="button" class="btn detail-action client-export" data-act="export-client" aria-label="' +
+    exportLabel + '" title="' + (exporting ? "Exporting…" : "Export") + '"' +
+    (exporting ? ' disabled aria-busy="true"' : "") + '>' + icon("download") + '</button>';
+  const editButton = '<button type="button" class="btn primary detail-action" data-act="edit-client" ' +
+    'aria-label="Edit Client" title="Edit Client">' + icon("pencil") + '</button>';
   let content;
   if (state.tab === "overview") {
     const rateConfigured = client.disunRateConfigured === true;
@@ -701,11 +707,9 @@ function detailView() {
   return '<a class="detail-link" href="#' + state.origin + '">' + icon("arrow-left") + (state.origin === "archive" ? "Back to archive" : "Back to client directory") +
     '</a><div class="heading"><div><h1>' + esc(client.name) + '</h1><p class="sub">' + esc(client.place) + ' · ' + (client.capacity / 1000) +
     ' kW' + (client.archived ? ' · Archived' : '') + '</p></div><div class="heading-actions detail-heading-actions">' +
-    button("toggle-archive", client.archived ? "Restore client" : "Archive client", "archive") +
-    '<div class="client-action-pair">' + exportButton +
-    button("edit-client", "Edit Client", "pencil", "primary") + '</div></div><section class="panel detail-summary"><div class="progress-label">' +
-    '<div class="progress-title"><span>Project progress</span>' + stageBadge(client.stage) + '</div><span>' +
-    (paused ? esc(client.stage) : progress + "%") + '</span></div>' + (paused ? "" :
+    archiveButton + exportButton + editButton + '</div></div><section class="panel detail-summary"><div class="progress-label">' +
+    '<span class="progress-title">Project progress</span><div class="progress-state">' + stageBadge(client.stage) +
+    '<span class="progress-percentage">' + (paused ? "Paused" : progress + "%") + '</span></div></div>' + (paused ? "" :
     '<div class="progress-indicator progress-stage-' + progressIndex + ' stage-color-' + progressIndex +
     '"><progress class="progress" aria-label="Project progress" max="100" value="' + progress +
     '"></progress><div class="progress-gradient" aria-hidden="true"><span class="progress-thumb" aria-hidden="true"></span></div></div>') +
