@@ -75,7 +75,7 @@ HISTORICAL_DOCUMENTS = [
 ALL_DOCUMENTS = DOCUMENTS + HISTORICAL_DOCUMENTS
 FIELDS = [
     "name", "place", "phone", "consumer", "email", "address", "localBody",
-    "buildingNo", "wardNo", "panel", "inverter", "notes",
+    "buildingNo", "wardNo", "panel", "inverter", "ksebSection", "notes",
 ]
 MAX_MONEY = 10000000000000
 MAX_DOCUMENT_BYTES = 3 * 1024 * 1024
@@ -435,6 +435,19 @@ def clean(data, existing_stage=None, existing=None):
         if not isinstance(value, str) or len(value) > (4000 if field in ("notes", "address") else 180):
             raise ValueError("Check the length of " + field + ".")
         body[field] = value.strip()
+    body["startDate"] = _clean_optional_date(
+        data.get("startDate", existing.get("startDate", "")), "Start Date"
+    )
+    body["completionDate"] = _clean_optional_date(
+        data.get(
+            "completionDate",
+            data.get("endDate", existing.get("completionDate", existing.get("endDate", ""))),
+        ),
+        "Completion Date",
+    )
+    if (body["startDate"] and body["completionDate"] and
+            date.fromisoformat(body["completionDate"]) < date.fromisoformat(body["startDate"])):
+        raise ValueError("Completion Date cannot be before Start Date.")
     if not body["name"] or not body["place"]:
         raise ValueError("Client name and place are required.")
     for key, options in [("stage", STAGES), ("mode", MODES)]:
@@ -494,10 +507,29 @@ def clean(data, existing_stage=None, existing=None):
             raise ValueError("The total " + key + " amount exceeds the allowed maximum.")
     return body
 
+def _clean_optional_date(value, label):
+    if not isinstance(value, str) or len(value) > 10:
+        raise ValueError("Enter a valid " + label + ".")
+    value = value.strip()
+    if not value:
+        return ""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise ValueError("Enter a valid " + label + ".")
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError("Enter a valid " + label + ".") from error
+    if parsed.isoformat() != value:
+        raise ValueError("Enter a valid " + label + ".")
+    return value
+
 def client(row):
     body = json.loads(row["body"])
-    for field in ("localBody", "buildingNo", "wardNo"):
+    for field in ("localBody", "buildingNo", "wardNo", "ksebSection", "startDate"):
         body.setdefault(field, "")
+    if "completionDate" not in body:
+        body["completionDate"] = body.get("endDate", "")
+    body.pop("endDate", None)
     has_rate = "disunRate" in body
     configured = body.get("disunRateConfigured")
     body.setdefault("disunRate", 0)
@@ -595,6 +627,21 @@ def _xlsx_attachment_filenames(filenames):
         remaining -= len(name) + separator_length
     return "\n".join(included + [omission_note])
 
+def _export_date(value):
+    if not value:
+        return ""
+    try:
+        parsed = date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return value
+    return parsed if parsed.isoformat() == value else value
+
+def _display_date(value):
+    if not value:
+        return ""
+    parsed = _export_date(value)
+    return parsed.strftime("%d/%m/%Y") if isinstance(parsed, date) else str(parsed)
+
 def client_export_xlsx(record, attachment_inventory):
     amounts = financial_totals(record)
     rate_configured = record.get("disunRateConfigured", "disunRate" in record)
@@ -624,6 +671,9 @@ def client_export_xlsx(record, attachment_inventory):
         ("Plant capacity (kW)", record["capacity"] / 1000),
         ("Panel", record.get("panel", "")),
         ("Inverter", record.get("inverter", "")),
+        ("KSEB Section", record.get("ksebSection", "")),
+        ("Start Date", _export_date(record.get("startDate", ""))),
+        ("Completion Date", _export_date(record.get("completionDate", record.get("endDate", "")))),
         ("Work stage", record["stage"]),
         ("Notes", record.get("notes", "")),
     ]
@@ -631,6 +681,8 @@ def client_export_xlsx(record, attachment_inventory):
         _write_xlsx_row(information, row_number, values)
         if values[0] == "Plant capacity (kW)":
             information.cell(row_number, 2).number_format = '0.###" kW"'
+        if values[0] in ("Start Date", "Completion Date") and isinstance(values[1], date):
+            information.cell(row_number, 2).number_format = "dd/mm/yyyy"
     information.auto_filter.ref = f"A2:B{information.max_row}"
 
     _prepare_xlsx_sheet(financials, "Financial Summary", ["Financial item", "Value"], [34, 30])
@@ -911,7 +963,17 @@ class Handler(BaseHTTPRequestHandler):
                   "/image-compression.js": ("image-compression.js", "text/javascript"),
                   "/upload-queue.js": ("upload-queue.js", "text/javascript"),
                   "/lucide.js": ("lucide.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
-                  "/inter.woff2": ("inter.woff2", "font/woff2")}
+                  "/inter.woff2": ("inter.woff2", "font/woff2"),
+                  "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+                  "/favicon.ico": ("favicon.ico", "image/x-icon"),
+                  "/favicon-16.png": ("favicon-16.png", "image/png"),
+                  "/favicon-32.png": ("favicon-32.png", "image/png"),
+                  "/favicon-48.png": ("favicon-48.png", "image/png"),
+                  "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+                  "/android-chrome-192.png": ("android-chrome-192.png", "image/png"),
+                  "/android-chrome-512.png": ("android-chrome-512.png", "image/png"),
+                  "/maskable-icon-512.png": ("maskable-icon-512.png", "image/png"),
+                  "/app-icon-1024.png": ("app-icon-1024.png", "image/png")}
         if method == "GET" and path in assets:
             name, mime = assets[path]
             return self.send(200, (ROOT / "static" / name).read_bytes(), mime)
@@ -1062,7 +1124,7 @@ class Handler(BaseHTTPRequestHandler):
                          "Contract (INR)", "Received (INR)", "Outstanding (INR)", "DiSun Rate (INR)",
                          "DiSun Rate Status", "Paid to DiSun (INR)", "Balance to DiSun (INR)",
                          "Other Expenses (INR)", "Profit / loss (INR)", "Expected final profit (INR)",
-                         "Updated", "Archived"])
+                         "Updated", "Archived", "KSEB Section", "Start Date", "Completion Date"])
         def safe(value):
             return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\r", "\n", "\t")) else value
         for c in clients:
@@ -1076,7 +1138,9 @@ class Handler(BaseHTTPRequestHandler):
                              rupees(amounts["paidToDisun"]), rupees(amounts["balanceToDisun"]),
                              rupees(amounts["expenses"]), rupees(amounts["net"]),
                              rupees(amounts["expectedFinalProfit"]),
-                             date.fromisoformat(c["updated"][:10]).strftime("%d/%m/%Y"), c["archived"]])
+                             date.fromisoformat(c["updated"][:10]).strftime("%d/%m/%Y"), c["archived"],
+                             safe(c.get("ksebSection", "")), safe(_display_date(c.get("startDate", ""))),
+                             safe(_display_date(c.get("completionDate", c.get("endDate", ""))))])
         return self.send(200, output.getvalue().encode("utf-8-sig"), "text/csv; charset=utf-8",
                          [("Content-Disposition", 'attachment; filename="disun-clients.csv"')])
 

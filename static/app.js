@@ -34,11 +34,20 @@ function parseCurrencyPaise(raw, label = "Amount") {
   return Number(paise);
 }
 const dateLabel = date => date ? date.slice(0, 10).split("-").reverse().join("/") : "—";
+const clientDateLabel = value => {
+  const raw = String(value || "");
+  if (!raw) return "—";
+  const parsed = new Date(raw + "T00:00:00Z");
+  return /^\d{4}-\d{2}-\d{2}$/.test(raw) && !Number.isNaN(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === raw ? dateLabel(raw) : raw;
+};
 const initials = name => name.split(/\s+/).slice(0, 2).map(word => word[0]).join("").toUpperCase();
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]);
 const icon = name => '<i data-lucide="' + name + '" aria-hidden="true"></i>';
-const brand = '<div class="brand"><div class="logo">' + icon("sun") + '</div><div>DISUN<small>ENERGY</small></div></div>';
-const brandIcon = '<div class="brand"><button type="button" class="logo" data-act="home" aria-label="Home" title="Home">' + icon("sun") + '</button></div>';
+const brandLogo = '<img class="brand-mark" src="/favicon-48.png?v=2" alt="">';
+const brand = '<div class="brand"><div class="logo">' + brandLogo + '</div><div>DISUN<small>ENERGY</small></div></div>';
+const brandIcon = '<div class="brand"><button type="button" class="logo" data-act="home" aria-label="Home" title="Home">' +
+  brandLogo + '</button></div>';
 const repaint = () => window.lucide?.createIcons();
 const button = (action, label, glyph, extra = "") => '<button type="button" class="btn ' + extra + '" data-act="' + action + '">' + (glyph ? icon(glyph) : "") + esc(label) + '</button>';
 const iconButton = (action, label, glyph, extra = "") => '<button type="button" class="iconbtn ' + extra + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(glyph) + '</button>';
@@ -131,12 +140,12 @@ function loginView() {
 function shell(content, title) {
   const nav = (page, label, glyph) => '<button type="button" class="menu-item" role="menuitem" data-act="' + page + '"' +
     (state.page === page || (state.page === "detail" && page === state.origin) ? ' aria-current="page"' : "") +
-    '>' + icon(glyph) + '<span>' + label + '</span></button>';
+    '>' + (page === "dashboard" ? brandLogo : icon(glyph)) + '<span>' + label + '</span></button>';
   const bottomActive = action => state.page === action ||
     (action === "home" && state.page === "detail" && state.origin !== "archive");
   const bottomNav = '<nav class="bottom-nav" aria-label="Mobile navigation">' +
     '<button type="button" data-act="bottom-dashboard"' + (bottomActive("dashboard") ? ' aria-current="page"' : "") +
-      '>' + icon("layout-dashboard") + '<span>Dashboard</span></button>' +
+      '>' + brandLogo + '<span>Dashboard</span></button>' +
     '<button type="button" data-act="bottom-clients"' + (bottomActive("home") ? ' aria-current="page"' : "") +
       '>' + icon("users") + '<span>Clients</span></button>' +
     '<button type="button" data-act="bottom-add" class="bottom-nav-add">' + icon("plus") + '<span>Add Client</span></button>' +
@@ -162,19 +171,21 @@ function metrics(clients) {
     if (!client.archived && !["Finished", "Project Completed", "On Hold", "Cancelled"].includes(client.stage)) out.active++;
     return out;
   }, { contract: 0, paid: 0, outstanding: 0, spent: 0, net: 0, expectedFinalProfit: 0, unconfiguredRates: 0, completed: 0, active: 0 });
+  const missingRateNote = summary.unconfiguredRates + " DiSun rate" +
+    (summary.unconfiguredRates === 1 ? "" : "s") + " missing";
   const stats = [
-    ["Total clients", clients.length, "users", "Includes archived clients"],
+    ["Total clients", clients.length, "users", "Includes archived"],
     ["Active projects", summary.active, "activity", "Currently underway"],
-    ["Completed projects", summary.completed, "circle-check", "Projects closed"],
-    ["Total contract value", money(summary.contract), "file-text", "Agreed project value"],
-    ["Payments received", money(summary.paid), "wallet", "Collected to date"],
-    ["Outstanding payments", money(summary.outstanding), "clock-3", "Remaining to collect"],
+    ["Completed", summary.completed, "circle-check", "Projects closed"],
+    ["Contract", money(summary.contract), "file-text", "Agreed project value"],
+    ["Received", money(summary.paid), "wallet", "Collected to date"],
+    ["Outstanding", money(summary.outstanding), "clock-3", "Remaining to collect"],
     ["Total expenses", money(summary.spent), "receipt", "Recorded project costs"],
     ["Profit / loss", summary.unconfiguredRates ? "-" : money(summary.net), "trending-up",
-      summary.unconfiguredRates ? summary.unconfiguredRates + " client DiSun rate(s) not configured" :
+      summary.unconfiguredRates ? missingRateNote :
         "Customer payments received minus total supplier cost and recorded expenses"],
     ["Expected final profit", summary.unconfiguredRates ? "-" : money(summary.expectedFinalProfit), "trending-up",
-      summary.unconfiguredRates ? summary.unconfiguredRates + " client DiSun rate(s) not configured" :
+      summary.unconfiguredRates ? missingRateNote :
         "Projected profit after full contract payment, based on currently recorded costs"]
   ];
   return '<section class="overview" aria-label="Dashboard summary">' + stats.map(([label, value, glyph, note], index) => {
@@ -184,10 +195,11 @@ function metrics(clients) {
         ? "Projected profit after full contract payment, based on currently recorded costs."
         : "";
     const incompleteRates = summary.unconfiguredRates > 0;
-    return '<article class="stat ' + (index >= 7 ? "hero" : "") + '"><div class="stat-top"><span>' + esc(label) + '</span><span class="stat-icon">' +
+    return '<article class="stat' + (index >= 7 ? " hero" : "") +
+    (index === 8 ? " expected-final-profit-card" : "") + '"><div class="stat-top"><span>' + esc(label) + '</span><span class="stat-icon">' +
     icon(glyph) + '</span></div><div class="stat-value' + (index === 7 ? " " + (incompleteRates ? "neutral-value" : summary.net > 0 ? "positive" : summary.net < 0 ? "negative" : "neutral-value") :
       index === 8 ? " " + (incompleteRates ? "neutral-value" : summary.expectedFinalProfit > 0 ? "positive" : summary.expectedFinalProfit < 0 ? "negative" : "neutral-value") : "") +
-    '" title="' + esc(tooltip) + '">' + esc(value) + '</div><div class="stat-note">' + esc(note) + '</div></article>';
+    '" title="' + esc(tooltip) + '">' + esc(value) + '</div><div class="stat-note" title="' + esc(note) + '">' + esc(note) + '</div></article>';
   }).join("") + '</section>';
 }
 
@@ -290,26 +302,46 @@ function section(title, content) {
 }
 function entryList(client, type) {
   const label = type === "payments" ? "payments" : "expenses";
+  const addLabel = type === "payments" ? "Add payment" : "Add expense";
   const entries = client[type];
-  const content = entries.length ? '<div class="table-scroll"><table><thead><tr><th>Description</th><th>Date</th><th>Amount</th><th>Actions</th></tr></thead><tbody>' +
+  const content = entries.length ? '<div class="table-scroll transaction-scroll"><table class="transaction-table"><thead><tr><th>Description</th><th>Date</th><th>Amount</th><th>Actions</th></tr></thead><tbody>' +
     entries.map((entry, index) => '<tr><td>' + esc(entry.label) + '</td><td>' + dateLabel(entry.date) + '</td><td class="money">' + money(entry.amount) + '</td><td>' +
-      '<button class="iconbtn" aria-label="Edit entry" data-act="edit-entry" data-index="' + index + '">' + icon("pencil") + '</button> ' +
-      '<button class="iconbtn" aria-label="Remove entry" data-act="remove-entry" data-index="' + index + '">' + icon("trash-2") + '</button></td></tr>').join("") +
+      '<button class="iconbtn" title="Edit entry" aria-label="Edit entry" data-act="edit-entry" data-index="' + index + '">' + icon("pencil") + '</button> ' +
+      '<button class="iconbtn" title="Delete entry" aria-label="Remove entry" data-act="remove-entry" data-index="' + index + '">' + icon("trash-2") + '</button></td></tr>').join("") +
     '</tbody></table></div>' : '<div class="empty">No ' + label + ' recorded.</div>';
-  return '<section class="panel"><div class="panel-head"><h2>' + (type === "payments" ? "Payments" : "Expenses") + '</h2>' + button("add-entry", "Add entry", "plus", "primary") + '</div>' + content + '</section>';
+  return '<section class="panel transaction-panel"><div class="panel-head"><h2>' + (type === "payments" ? "Payments" : "Expenses") + '</h2>' +
+    '<button type="button" class="btn primary add-entry" data-act="add-entry" aria-label="' + addLabel +
+    '" title="' + addLabel + '">' + icon("plus") + '</button></div>' + content + '</section>';
 }
 function supplierBalanceLabel(balance) {
   return balance < 0 ? money(-balance) + " advance" : money(balance);
 }
+function formatIndianAmount(paise) {
+  const amount = BigInt(paise || 0);
+  const rupees = String(amount / 100n);
+  const grouped = rupees.length > 3
+    ? rupees.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ",") + "," + rupees.slice(-3)
+    : rupees;
+  const fraction = amount % 100n;
+  return grouped + (fraction ? "." + String(fraction).padStart(2, "0").replace(/0$/, "") : "");
+}
+function parseSupplierAmount(value) {
+  const raw = String(value ?? "").trim();
+  if (!/^(?:\d+|\d{1,3}(?:,\d{2})*,\d{3})(?:\.\d{1,2})?$/.test(raw)) {
+    throw new Error("Paid to DiSun must be a valid amount with up to two decimal places.");
+  }
+  return parseCurrencyPaise(raw.replace(/,/g, ""), "Paid to DiSun");
+}
 function supplierSummary(client) {
   const amounts = totals(client);
-  const rateValue = client.disunRateConfigured ? money(amounts.disunRate) : "Not configured";
+  const rateValue = client.disunRateConfigured ? formatIndianAmount(amounts.disunRate) : "Not configured";
   const balanceValue = client.disunRateConfigured ? supplierBalanceLabel(amounts.balanceToDisun) : "Rate not configured";
   return '<section class="panel supplier-panel"><div class="panel-head"><div><h2>DiSun supplier summary</h2></div></div>' +
-    '<div class="supplier-grid"><label><span>DiSun Rate (₹)</span><output class="readonly-value">' + rateValue + '</output></label>' +
+    '<div class="supplier-grid"><label class="supplier-rate"><span>DiSun Rate (₹)</span><output class="readonly-value">' + rateValue + '</output></label>' +
     '<form id="paid-disun-form" data-rate="' + amounts.disunRate + '"><label><span>Paid to DiSun (₹)</span>' +
-    '<input class="text-input" id="paid-to-disun" name="paidToDisun" type="number" inputmode="decimal" min="0" max="100000000000" step="0.01" required value="' +
-    paiseInput(amounts.paidToDisun) + '"></label><button class="btn primary" type="submit">Save</button>' +
+    '<input class="text-input" id="paid-to-disun" name="paidToDisun" type="text" inputmode="decimal" autocomplete="off" maxlength="24" required value="' +
+    formatIndianAmount(amounts.paidToDisun) + '"></label><button class="btn primary supplier-save" type="submit" aria-label="Save Paid to DiSun" title="Save">' +
+    icon("save") + '</button>' +
     '<p class="error" role="alert"></p></form><div class="supplier-balance-row"><span>Balance to DiSun</span>' +
     '<output id="supplier-balance" aria-live="polite">' + balanceValue + '</output></div></div></section>';
 }
@@ -680,6 +712,9 @@ function detailView() {
         ["Building No.", client.buildingNo], ["Ward No.", client.wardNo],
         ["Plant capacity (kW)", (client.capacity / 1000) + " kW", { wide: true }],
         ["Panel", client.panel], ["Inverter", client.inverter],
+        ["KSEB Section", client.ksebSection],
+        ["Start Date", clientDateLabel(client.startDate)],
+        ["Completion Date", clientDateLabel(client.completionDate)],
         ["Notes", client.notes, { wide: true }],
       ], "client-information")) +
       section("Financial overview", detailPairs([
@@ -704,8 +739,7 @@ function detailView() {
   } else {
     content = entryList(client, state.tab);
   }
-  return '<a class="detail-link" href="#' + state.origin + '">' + icon("arrow-left") + (state.origin === "archive" ? "Back to archive" : "Back to client directory") +
-    '</a><div class="heading"><div><h1>' + esc(client.name) + '</h1><p class="sub">' + esc(client.place) + ' · ' + (client.capacity / 1000) +
+  return '<div class="heading"><div><h1>' + esc(client.name) + '</h1><p class="sub">' + esc(client.place) + ' · ' + (client.capacity / 1000) +
     ' kW' + (client.archived ? ' · Archived' : '') + '</p></div><div class="heading-actions detail-heading-actions">' +
     archiveButton + exportButton + editButton + '</div></div><section class="panel detail-summary"><div class="progress-label">' +
     '<span class="progress-title">Project progress</span><div class="progress-state">' + stageBadge(client.stage) +
@@ -795,6 +829,17 @@ function openModal(title, fields, submit, label) {
     button("close", "Cancel") + '<button class="btn primary" type="submit">' + label + '</button></div></form>';
   dialog.setAttribute("aria-labelledby", "modal-title");
   const form = dialog.querySelector("form");
+  const startDateInput = form.querySelector('input[name="startDate"]');
+  const completionDateInput = form.querySelector('input[name="completionDate"]');
+  if (startDateInput && completionDateInput) {
+    const syncCompletionDateMin = () => {
+      if (startDateInput.value) completionDateInput.min = startDateInput.value;
+      else completionDateInput.removeAttribute("min");
+    };
+    startDateInput.addEventListener("input", syncCompletionDateMin);
+    startDateInput.addEventListener("change", syncCompletionDateMin);
+    syncCompletionDateMin();
+  }
   const snapshot = () => JSON.stringify([...new FormData(form).entries()]);
   form.dataset.initial = snapshot();
   form.addEventListener("input", () => { form.dataset.dirty = snapshot() === form.dataset.initial ? "false" : "true"; });
@@ -874,9 +919,12 @@ function editClient(client) {
     input("Local body", "localBody", c.localBody, "maxlength=180") +
     input("Building No.", "buildingNo", c.buildingNo, "maxlength=180") +
     input("Ward No.", "wardNo", c.wardNo, "maxlength=180") +
+    input("KSEB Section", "ksebSection", c.ksebSection, "maxlength=180") +
     input("Plant capacity (kW)", "capacity", c.capacity === undefined ? "" : c.capacity / 1000,
       'min="0" max="10000" step="0.001" inputmode=decimal', "number") +
     selectField("Work stage", "stage", stageOptions, c.stage || state.session.stages[0]) +
+    input("Start Date", "startDate", c.startDate, "", "date") +
+    input("Completion Date", "completionDate", c.completionDate, "", "date") +
     selectField("Payment mode", "mode", state.session.modes, c.mode || "Bank Transfer") +
     input("Panel specifications", "panel", c.panel, "maxlength=180") +
     input("Inverter specifications", "inverter", c.inverter, "maxlength=180") +
@@ -951,7 +999,7 @@ document.addEventListener("input", event => {
       return;
     }
     try {
-      output.textContent = supplierBalanceLabel(client.disunRate - parseCurrencyPaise(event.target.value, "Paid to DiSun"));
+      output.textContent = supplierBalanceLabel(client.disunRate - parseSupplierAmount(event.target.value));
     } catch (error) {
       output.textContent = error.message;
     }
@@ -962,13 +1010,27 @@ document.addEventListener("input", event => {
   filters[field] = event.target.value;
   updateList();
 });
+document.addEventListener("focusin", event => {
+  if (event.target.id === "paid-to-disun") {
+    event.target.value = event.target.value.replace(/,/g, "");
+  }
+});
+document.addEventListener("focusout", event => {
+  if (event.target.id !== "paid-to-disun") return;
+  const raw = event.target.value.trim();
+  if (!raw || raw.length > 24 ||
+      !/^(?:\d+|\d{1,3}(?:,\d{2})*,\d{3})(?:\.\d{1,2})?$/.test(raw)) return;
+  const [whole, fraction = ""] = raw.replace(/,/g, "").split(".");
+  const paise = BigInt(whole) * 100n + BigInt((fraction + "00").slice(0, 2));
+  if (paise <= 10000000000000n) event.target.value = formatIndianAmount(paise);
+});
 document.addEventListener("submit", event => {
   if (event.target.id === "paid-disun-form") {
     event.preventDefault();
     const client = current();
     if (!client) return;
     runForm(event.target, async form => {
-      const paidToDisun = parseCurrencyPaise(form.get("paidToDisun"), "Paid to DiSun");
+      const paidToDisun = parseSupplierAmount(form.get("paidToDisun"));
       await saveClient({ ...client, paidToDisun });
       notify("DiSun payment updated.");
       render();

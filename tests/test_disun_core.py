@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import disun_core
 from openpyxl import load_workbook
-from PIL import Image
+from PIL import Image, ImageChops
 from pypdf import PdfWriter
 
 
@@ -28,7 +28,10 @@ def client_data(**overrides):
         "wardNo": "",
         "panel": "",
         "inverter": "",
+        "ksebSection": "",
         "notes": "",
+        "startDate": "",
+        "completionDate": "",
         "stage": disun_core.STAGES[0],
         "mode": disun_core.MODES[0],
         "archived": False,
@@ -128,6 +131,9 @@ class FinancialTests(unittest.TestCase):
             localBody="മുനിസിപ്പാലിറ്റി",
             buildingNo="A/009",
             wardNo="007",
+            ksebSection="North Paravur",
+            startDate="2025-12-01",
+            completionDate="2026-01-30",
             payments=[{"amount": 15000000, "label": "Payment", "date": "2026-01-01"}],
             expenses=[{"amount": 1000000, "label": "Travel", "date": "2026-01-01"}],
         )
@@ -143,6 +149,8 @@ class FinancialTests(unittest.TestCase):
         self.assertIn("Profit / loss (INR)", rows[0])
         self.assertIn("Expected final profit (INR)", rows[0])
         self.assertEqual(rows[1][20:22], ["20000.00", "50000.00"])
+        self.assertEqual(rows[0][-3:], ["KSEB Section", "Start Date", "Completion Date"])
+        self.assertEqual(rows[1][-3:], ["North Paravur", "01/12/2025", "30/01/2026"])
 
 
 class ClientCompatibilityTests(unittest.TestCase):
@@ -161,16 +169,61 @@ class ClientCompatibilityTests(unittest.TestCase):
         self.assertEqual(normalized["localBody"], "")
         self.assertEqual(normalized["buildingNo"], "")
         self.assertEqual(normalized["wardNo"], "")
+        self.assertEqual(normalized["ksebSection"], "")
+        self.assertEqual(normalized["startDate"], "")
+        self.assertEqual(normalized["completionDate"], "")
 
     def test_optional_location_fields_preserve_text_identifiers(self):
         normalized = disun_core.clean(client_data(
             localBody="North Paravur Municipality",
             buildingNo="A/009",
             wardNo="007",
+            ksebSection="North Paravur",
         ))
         self.assertEqual(normalized["localBody"], "North Paravur Municipality")
         self.assertEqual(normalized["buildingNo"], "A/009")
         self.assertEqual(normalized["wardNo"], "007")
+        self.assertEqual(normalized["ksebSection"], "North Paravur")
+
+    def test_optional_client_dates_are_iso_formatted_and_validated(self):
+        normalized = disun_core.clean(client_data(
+            startDate="2025-12-01",
+            completionDate="2026-01-30",
+        ))
+        self.assertEqual(normalized["startDate"], "2025-12-01")
+        self.assertEqual(normalized["completionDate"], "2026-01-30")
+        cleared = disun_core.clean(client_data(startDate="", completionDate=""))
+        self.assertEqual(cleared["startDate"], "")
+        self.assertEqual(cleared["completionDate"], "")
+        for field, value in (
+            ("startDate", "2025-02-30"),
+            ("startDate", "01/02/2025"),
+            ("completionDate", "2025-04-31"),
+        ):
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "valid"):
+                disun_core.clean(client_data(**{field: value}))
+        with self.assertRaisesRegex(ValueError, "cannot be before"):
+            disun_core.clean(client_data(
+                startDate="2026-02-01",
+                completionDate="2026-01-31",
+            ))
+
+    def test_legacy_end_date_is_read_as_completion_date_and_can_be_cleared(self):
+        legacy = {"endDate": "2025-08-19"}
+        legacy_request = client_data()
+        del legacy_request["completionDate"]
+        normalized = disun_core.clean(legacy_request, existing=legacy)
+        self.assertEqual(normalized["completionDate"], "2025-08-19")
+        self.assertNotIn("endDate", normalized)
+        cleared = disun_core.clean(client_data(completionDate=""), existing=legacy)
+        self.assertEqual(cleared["completionDate"], "")
+        row = {
+            "body": json.dumps({"endDate": "2025-08-19"}),
+            "id": 8, "rev": 1, "created": "2025-01-01", "updated": "2025-01-02",
+        }
+        legacy_client = disun_core.client(row)
+        self.assertEqual(legacy_client["completionDate"], "2025-08-19")
+        self.assertNotIn("endDate", legacy_client)
 
     def test_active_checklist_has_exact_sections_items_and_order(self):
         expected = [
@@ -294,6 +347,58 @@ class ExportHandlerHarness(disun_core.Handler):
         pass
 
 
+class StaticAssetTests(unittest.TestCase):
+    def test_branding_assets_and_manifest_are_served_with_expected_sizes(self):
+        sizes = {
+            "/favicon-16.png": (16, 16),
+            "/favicon-32.png": (32, 32),
+            "/favicon-48.png": (48, 48),
+            "/apple-touch-icon.png": (180, 180),
+            "/android-chrome-192.png": (192, 192),
+            "/android-chrome-512.png": (512, 512),
+            "/maskable-icon-512.png": (512, 512),
+            "/app-icon-1024.png": (1024, 1024),
+        }
+        for path, expected_size in sizes.items():
+            with self.subTest(path=path):
+                handler = ExportHandlerHarness(path + "?v=2")
+                handler.dispatch()
+                self.assertEqual(handler.status, 200)
+                self.assertEqual(handler.response_headers["Content-Type"], "image/png")
+                image = Image.open(BytesIO(handler.wfile.getvalue()))
+                self.assertEqual(image.size, expected_size)
+                self.assertEqual(image.getpixel((0, 0)), (18, 19, 37))
+                image.close()
+
+        favicon = ExportHandlerHarness("/favicon.ico?v=2")
+        favicon.dispatch()
+        self.assertEqual(favicon.status, 200)
+        self.assertEqual(favicon.response_headers["Content-Type"], "image/x-icon")
+        with Image.open(BytesIO(favicon.wfile.getvalue())) as image:
+            self.assertEqual(image.info["sizes"], {(16, 16), (32, 32), (48, 48)})
+
+        with Image.open("static/maskable-icon-512.png") as image:
+            background = Image.new("RGB", image.size, (18, 19, 37))
+            bounds = ImageChops.difference(image.convert("RGB"), background).getbbox()
+            self.assertIsNotNone(bounds)
+            self.assertGreaterEqual(bounds[0], 51)
+            self.assertGreaterEqual(bounds[1], 51)
+            self.assertLessEqual(bounds[2], 461)
+            self.assertLessEqual(bounds[3], 461)
+
+        manifest_handler = ExportHandlerHarness("/manifest.webmanifest?v=2")
+        manifest_handler.dispatch()
+        self.assertEqual(
+            manifest_handler.response_headers["Content-Type"], "application/manifest+json"
+        )
+        manifest = json.loads(manifest_handler.wfile.getvalue())
+        self.assertIn(
+            {"src": "/maskable-icon-512.png?v=2", "sizes": "512x512",
+             "type": "image/png", "purpose": "maskable"},
+            manifest["icons"],
+        )
+
+
 class ClientExportTests(unittest.TestCase):
     def setUp(self):
         self.record = client_data(
@@ -306,6 +411,9 @@ class ClientExportTests(unittest.TestCase):
             localBody="മുനിസിപ്പാലിറ്റി",
             buildingNo="A/009",
             wardNo="007",
+            ksebSection="North Paravur",
+            startDate="2025-12-01",
+            completionDate="2026-01-30",
             capacity=8200,
             panel="Panel specification",
             inverter="Inverter specification",
@@ -355,7 +463,7 @@ class ClientExportTests(unittest.TestCase):
             information.cell(row, 1).value: information.cell(row, 2)
             for row in range(3, information.max_row + 1)
         }
-        self.assertEqual(len(info_values), 14)
+        self.assertEqual(len(info_values), 17)
         self.assertEqual(info_values["Client name"].value, "=Solar, മലയാളം")
         self.assertEqual(info_values["Client name"].data_type, "s")
         self.assertEqual(info_values["Consumer number"].value, "000078")
@@ -366,9 +474,14 @@ class ClientExportTests(unittest.TestCase):
         self.assertEqual(info_values["Plant capacity (kW)"].value, 8.2)
         self.assertEqual(info_values["Panel"].value, "Panel specification")
         self.assertEqual(info_values["Inverter"].value, "Inverter specification")
+        self.assertEqual(info_values["KSEB Section"].value, "North Paravur")
+        self.assertEqual(info_values["Start Date"].value.date(), date(2025, 12, 1))
+        self.assertEqual(info_values["Start Date"].number_format, "dd/mm/yyyy")
+        self.assertEqual(info_values["Completion Date"].value.date(), date(2026, 1, 30))
+        self.assertEqual(info_values["Completion Date"].number_format, "dd/mm/yyyy")
         self.assertEqual(info_values["Notes"].value, 'First line,\nsecond "quoted" line')
         self.assertEqual(information.freeze_panes, "A3")
-        self.assertEqual(information.auto_filter.ref, "A2:B16")
+        self.assertEqual(information.auto_filter.ref, "A2:B19")
 
         financials = workbook["Financials"]
         financial_values = {
