@@ -319,3 +319,22 @@ dialog::backdrop{background:#080b14cc}
 .brand-mark{display:block;width:18px;height:18px;object-fit:cover;flex:none;border-radius:4px}
 .logo .brand-mark{width:100%;height:100%;border-radius:0}
 .bottom-nav .brand-mark{width:21px;height:21px}
+.client-editor-form,.client-editor-form *{box-sizing:border-box}
+.client-editor-form .client-form-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:16px}
+.client-editor-form .client-form-grid>*{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+.client-editor-form .client-form-grid>label{font-size:12px;font-weight:600;min-width:0}
+.client-editor-form .client-form-grid>label>span:first-child{margin-bottom:6px;line-height:1.25}
+.client-editor-form .client-form-grid>.wide{grid-column:1/-1}
+.client-editor-form .client-form-grid .text-input{display:block;width:100%;min-width:0;max-width:100%;height:44px;min-height:44px;box-sizing:border-box;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);font-family:inherit;font-size:16px;font-weight:400;line-height:normal}
+.client-editor-form .client-form-grid select.text-input{padding-right:28px}
+.client-editor-form .client-form-grid input[type=date].text-input{padding-left:2px;padding-right:2px}
+.client-editor-form .client-form-grid input[type=date].date-empty{color:var(--muted)}
+.client-editor-form .client-form-grid input[type=date]::-webkit-date-and-time-value{min-width:0;text-align:left}
+.client-editor-form .client-form-grid input[type=date]::-webkit-datetime-edit{color:inherit}
+.client-editor-form .client-form-grid input[type=date]::-webkit-calendar-picker-indicator{width:16px;height:16px;margin:0;padding:0}
+.client-editor-form .client-form-grid textarea.text-input{height:auto;min-height:84px;padding:10px;line-height:1.4;resize:vertical}
+.client-editor-form .client-form-grid .form-divider{height:1px;min-height:1px;padding:0;background:var(--line)}
+@media(max-width:760px){
+  #editor .client-editor-form{min-height:0}
+  #editor .client-editor-form .client-form-grid{padding:16px;gap:12px}
+}

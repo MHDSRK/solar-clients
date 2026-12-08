@@ -817,20 +817,28 @@ function switchTheme() {
 }
 
 function input(label, name, value = "", attrs = "", type = "text", className = "") {
+  const controlClass = "text-input" + (type === "date" && !value ? " date-empty" : "");
   return '<label' + (className ? ' class="' + className + '"' : "") + '><span>' + label +
-    '</span><input class="text-input" type="' + type + '" name="' + name + '" value="' + esc(value) + '" ' + attrs + '></label>';
+    '</span><input class="' + controlClass + '" type="' + type + '" name="' + name + '" value="' + esc(value) + '" ' + attrs + '></label>';
 }
 function selectField(label, key, choices, value) {
   return '<label><span>' + label + '</span><select class="text-input" name="' + key + '">' + options(choices, value) + '</select></label>';
 }
-function openModal(title, fields, submit, label) {
-  dialog.innerHTML = '<form id="modal-form"><div class="modal-head"><h2 id="modal-title">' + title + '</h2>' + iconButton("close", "Close", "x") +
-    '</div><div class="form-grid">' + fields + '</div><p class="error modal-message" role="alert"></p><div class="modal-foot">' +
+function openModal(title, fields, submit, label, formClass = "") {
+  const gridClass = formClass === "client-editor-form" ? " client-form-grid" : "";
+  dialog.innerHTML = '<form id="modal-form" class="' + formClass + '"><div class="modal-head"><h2 id="modal-title">' + title + '</h2>' + iconButton("close", "Close", "x") +
+    '</div><div class="form-grid' + gridClass + '">' + fields + '</div><p class="error modal-message" role="alert"></p><div class="modal-foot">' +
     button("close", "Cancel") + '<button class="btn primary" type="submit">' + label + '</button></div></form>';
   dialog.setAttribute("aria-labelledby", "modal-title");
   const form = dialog.querySelector("form");
   const startDateInput = form.querySelector('input[name="startDate"]');
   const completionDateInput = form.querySelector('input[name="completionDate"]');
+  form.querySelectorAll('input[type="date"]').forEach(dateInput => {
+    const syncDateEmptyState = () => dateInput.classList.toggle("date-empty", !dateInput.value);
+    dateInput.addEventListener("input", syncDateEmptyState);
+    dateInput.addEventListener("change", syncDateEmptyState);
+    syncDateEmptyState();
+  });
   if (startDateInput && completionDateInput) {
     const syncCompletionDateMin = () => {
       if (startDateInput.value) completionDateInput.min = startDateInput.value;
@@ -858,6 +866,11 @@ function openModal(title, fields, submit, label) {
     closeModal();
   };
   dialog.showModal();
+  if (gridClass) {
+    requestAnimationFrame(() => {
+      form.querySelector(".client-form-grid").scrollTop = 0;
+    });
+  }
   repaint();
 }
 
@@ -914,20 +927,20 @@ function editClient(client) {
     input("Place", "place", c.place, "required maxlength=180") +
     input("Consumer number", "consumer", c.consumer, "maxlength=180") +
     input("Phone", "phone", c.phone, "maxlength=180 inputmode=tel autocomplete=tel", "tel") +
-    input("Email", "email", c.email, "maxlength=180 inputmode=email autocomplete=email", "email") +
+    input("Email ID", "email", c.email, "maxlength=180 inputmode=email autocomplete=email", "email") +
     input("Address", "address", c.address, "maxlength=4000") +
     input("Local body", "localBody", c.localBody, "maxlength=180") +
     input("Building No.", "buildingNo", c.buildingNo, "maxlength=180") +
     input("Ward No.", "wardNo", c.wardNo, "maxlength=180") +
     input("KSEB Section", "ksebSection", c.ksebSection, "maxlength=180") +
-    input("Plant capacity (kW)", "capacity", c.capacity === undefined ? "" : c.capacity / 1000,
+    input("Plant Capacity (kW)", "capacity", c.capacity === undefined ? "" : c.capacity / 1000,
       'min="0" max="10000" step="0.001" inputmode=decimal', "number") +
-    selectField("Work stage", "stage", stageOptions, c.stage || state.session.stages[0]) +
+    input("Panel", "panel", c.panel, "maxlength=180") +
+    input("Inverter", "inverter", c.inverter, "maxlength=180") +
     input("Start Date", "startDate", c.startDate, "", "date") +
     input("Completion Date", "completionDate", c.completionDate, "", "date") +
+    selectField("Work stage", "stage", stageOptions, c.stage || state.session.stages[0]) +
     selectField("Payment mode", "mode", state.session.modes, c.mode || "Bank Transfer") +
-    input("Panel specifications", "panel", c.panel, "maxlength=180") +
-    input("Inverter specifications", "inverter", c.inverter, "maxlength=180") +
     '<label class="wide"><span>Notes</span><textarea class="text-input" name="notes" rows="3" maxlength="4000">' + esc(c.notes) + '</textarea></label>' +
     '<div class="form-divider wide" role="separator" aria-label="Financial details"></div>' +
     input("Contract value (₹)", "contract", c.contract === undefined ? "" : paiseInput(c.contract),
@@ -944,7 +957,7 @@ function editClient(client) {
     const saved = await saveClient(change);
     if (!client) location.hash = "client-" + saved.id;
     notify(client ? "Client updated." : "Client added.");
-  }, "Save client");
+  }, "Save client", "client-editor-form");
 }
 
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
