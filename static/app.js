@@ -261,8 +261,8 @@ function dashboardView() {
     (state.session.preview ? '<p class="demo">Preview workspace · Fictional client records</p>' : "") + metrics(state.clients);
 }
 
-function detailPairs(pairs) {
-  return '<dl class="details">' + pairs.map(([key, value, options = {}]) =>
+function detailPairs(pairs, className = "") {
+  return '<dl class="details' + (className ? " " + esc(className) : "") + '">' + pairs.map(([key, value, options = {}]) =>
     '<div' + (options.wide ? ' class="detail-wide ' + esc(options.className || "") + '"' : "") + '><dt' +
     (options.title ? ' title="' + esc(options.title) + '" aria-label="' + esc(key + ". " + options.title) + '"' : "") +
     '>' + esc(key) + '</dt><dd' +
@@ -320,60 +320,78 @@ function documentList() {
   }
   const docs = state.documents || [];
   const uploading = state.uploadingDoc?.clientId === client.id
-    ? '<p class="note upload-status" role="status">Uploading ' + esc(state.uploadingDoc.checklistKey) + '…</p>'
+    ? '<div class="upload-status" role="status"><span>Uploading file ' + state.uploadingDoc.fileIndex +
+      ' of ' + state.uploadingDoc.fileCount + ' for ' + esc(documentLabel(state.uploadingDoc.checklistKey)) +
+      '…</span><progress max="' + state.uploadingDoc.fileCount + '" value="' +
+      state.uploadingDoc.completed + '" aria-label="Upload progress"></progress></div>'
     : "";
+  const checklistKeys = new Set(state.session.documents.flatMap(([, names]) => names));
+  const archivedDocuments = state.session.archivedDocuments || [];
+  const archivedKeys = new Set(archivedDocuments.flatMap(([, names]) => names));
   const rows = names => names.map(name => {
     const attachments = docs.filter(doc => doc.checklist_key === name);
-    const controls = attachments.length
-      ? '<button type="button" class="document-file" data-act="attachments" data-document="' + esc(name) +
-        '" aria-label="View attachments for ' + esc(name) + '" title="View attachments">' + icon("file-text") +
-        '<span class="sr-only">' + attachments.length + (attachments.length === 1 ? " file" : " files") + '</span></button>'
+    const label = documentLabel(name);
+    const attachmentList = attachments.length
+      ? '<ul class="checklist-attachments" aria-label="Attachments for ' + esc(label) + '">' +
+        attachments.map(attachmentRow).join("") + '</ul>'
       : "";
-    return '<li class="document-row"><label><input type="checkbox" data-document="' + esc(name) + '"' +
-      (collected.includes(name) ? " checked" : "") + '><span>' + esc(name) + '</span></label>' + controls +
+    return '<li class="document-checklist-item"><div class="document-row"><label><input type="checkbox" data-document="' + esc(name) + '"' +
+      (collected.includes(name) ? " checked" : "") + '><span>' + esc(label) + '</span></label>' +
       '<button type="button" class="document-upload" data-act="upload-options" data-document="' + esc(name) +
-      '" aria-label="Upload ' + esc(name) + '" title="Upload ' + esc(name) + '"' +
+      '" aria-label="Upload ' + esc(label) + '" title="Upload ' + esc(label) + '"' +
       (state.uploadingDoc ? ' disabled aria-disabled="true"' : "") +
-      '>' + icon("upload") + '</button></li>';
+      '>' + icon("upload") + '</button></div>' + attachmentList + '</li>';
   }).join("");
   const groups = state.session.documents.map(([heading, names]) =>
-    '<section class="document-group"><h3>' + esc(heading) + '</h3><ul class="document-checklist">' +
+    '<section class="document-group"><h3>' + esc(documentLabel(heading)) + '</h3><ul class="document-checklist">' +
       rows(names) + '</ul></section>').join("");
-  const unclassified = docs.filter(doc => !doc.checklist_key);
-  const legacy = unclassified.length
-    ? '<section class="document-group unclassified-documents"><h3>Existing unclassified attachments</h3>' +
-      '<p class="note">These files predate document-to-checklist links. Their category has not been guessed.</p><ul class="document-checklist">' +
-      unclassified.map(doc => attachmentRow(doc)).join("") + '</ul></section>' : "";
+  const historical = archivedDocuments.map(([heading, names]) => {
+    const items = names.map(name => {
+      const attachments = docs.filter(doc => doc.checklist_key === name);
+      return attachments.length
+        ? '<div class="historical-document"><h4>' + esc(documentLabel(name)) +
+          '</h4><ul class="checklist-attachments">' + attachments.map(attachmentRow).join("") + '</ul></div>'
+        : "";
+    }).join("");
+    return items
+      ? '<div class="historical-attachments"><h3>' + esc(heading) + '</h3>' + items + '</div>'
+      : "";
+  }).join("");
+  const unlinked = docs.filter(doc => !checklistKeys.has(doc.checklist_key) && !archivedKeys.has(doc.checklist_key));
+  const legacy = unlinked.length
+    ? '<div class="legacy-attachments"><p class="note">Legacy attachments not linked to a checklist item</p>' +
+      '<ul class="checklist-attachments">' + unlinked.map(attachmentRow).join("") + '</ul></div>'
+    : "";
   return '<section class="panel"><div class="panel-head"><h2>Documents</h2></div>' + uploading +
-    '<div class="document-groups">' + groups + legacy + '</div></section>';
+    '<div class="document-groups">' + groups + historical + legacy + '</div></section>';
+}
+
+function documentLabel(key) {
+  const labels = {
+    "KSEB Submition": "KSEB Submission",
+    "Anexure 1": "Annexure 1",
+    "Anexure 2": "Annexure 2",
+    "Anexure 3": "Annexure 3",
+    "Panels Sl.No": "Panel Serial Numbers",
+    "Inverter Spec": "Inverter Specifications",
+    photo_solar_panels: "Solar Panels",
+    photo_inverter: "Inverter",
+    photo_meter_mcb_dbs: "Meter & MCB DBs",
+    photo_earthing: "Earthing",
+    photo_lightning_protection: "Lightning Protection",
+  };
+  return labels[key] || key;
 }
 
 function attachmentRow(doc) {
-  const canPreview = Boolean(doc.mime_type);
-  return '<li class="document-row legacy-attachment"><span class="legacy-name">' + esc(doc.name) + '</span>' +
-    '<button type="button" class="document-file" data-act="' + (canPreview ? "view-attachment" : "download-attachment") + '" data-id="' + doc.id +
-    '" aria-label="' + (canPreview ? "View " : "Download ") + esc(doc.name) + '" title="' + (canPreview ? "View" : "Download") +
-    ' attachment">' + icon("file-text") + '</button>' +
-    '<button type="button" class="document-download" data-act="download-attachment" data-id="' + doc.id +
+  return '<li class="checklist-attachment"><div class="attachment-name"><span>' + esc(doc.name) +
+    '</span><small>' + formatFileSize(doc.size) + '</small></div><div class="attachment-actions">' +
+    '<button type="button" class="iconbtn" data-act="view-attachment" data-id="' + doc.id +
+    '" aria-label="View ' + esc(doc.name) + '" title="View attachment">' + icon("eye") + '</button>' +
+    '<button type="button" class="iconbtn" data-act="download-attachment" data-id="' + doc.id +
     '" aria-label="Download ' + esc(doc.name) + '" title="Download attachment">' + icon("download") + '</button>' +
-    '<button type="button" class="document-delete" data-act="delete-attachment" data-id="' + doc.id +
-    '" aria-label="Delete ' + esc(doc.name) + '" title="Delete attachment">' + icon("trash-2") + '</button></li>';
-}
-
-function attachmentDialog(name, attachments) {
-  const host = document.querySelector("#attachment-dialog");
-  host.innerHTML = '<div class="modal-head"><h2 id="attachment-title">' + esc(name) + '</h2>' +
-    iconButton("close-attachments", "Close attachments", "x") + '</div><ul class="attachment-list">' +
-    attachments.map(doc => '<li><div class="attachment-name">' + icon("file-text") + '<span>' + esc(doc.name) +
-      '</span><small>' + formatFileSize(doc.size) + '</small></div><div class="attachment-actions">' +
-      '<button type="button" class="btn" data-act="view-attachment" data-id="' + doc.id + '">' + icon("eye") + 'View</button>' +
-      '<button type="button" class="btn" data-act="download-attachment" data-id="' + doc.id + '">' + icon("download") + 'Download</button>' +
-      '<button type="button" class="iconbtn" data-act="delete-attachment" data-id="' + doc.id + '" aria-label="Delete ' + esc(doc.name) +
-      '" title="Delete attachment">' + icon("trash-2") + '</button></div></li>').join("") +
-    '</ul>';
-  host.setAttribute("aria-labelledby", "attachment-title");
-  host.showModal();
-  repaint();
+    '<button type="button" class="iconbtn document-delete" data-act="delete-attachment" data-id="' + doc.id +
+    '" aria-label="Delete ' + esc(doc.name) + '" title="Delete attachment">' + icon("trash-2") + '</button></div></li>';
 }
 
 function formatFileSize(size) {
@@ -408,12 +426,12 @@ const allowedDocumentName = /\.(pdf|jpe?g|png|webp)$/i;
 function showUploadOptions(checklistKey) {
   const host = document.querySelector("#upload-options");
   state.uploadTarget = { clientId: current().id, checklistKey };
-  host.innerHTML = '<div class="modal-head"><h2 id="upload-title">Add ' + esc(checklistKey) + ' file</h2>' +
+  host.innerHTML = '<div class="modal-head"><h2 id="upload-title">Add ' + esc(documentLabel(checklistKey)) + ' file</h2>' +
     iconButton("close-upload-options", "Close upload options", "x") + '</div><div class="upload-menu">' +
     '<button type="button" class="btn" data-act="choose-camera" aria-label="Take photo" title="Take photo">' + icon("camera") + '</button>' +
     '<button type="button" class="btn" data-act="choose-upload" aria-label="Choose file" title="Choose file">' + icon("folder-open") + '</button>' +
     '<button type="button" class="btn" data-act="close-upload-options">Cancel</button>' +
-    '<input hidden id="upload-file-picker" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" aria-label="Select a document file">' +
+    '<input hidden id="upload-file-picker" type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" aria-label="Select document files">' +
     '<input hidden id="camera-file-picker" type="file" accept="image/*" capture="environment" aria-label="Capture a document photo"></div>';
   host.setAttribute("aria-labelledby", "upload-title");
   host.showModal();
@@ -507,36 +525,51 @@ async function prepareCameraImage(file) {
   }
 }
 
-async function uploadDocument(file, isCamera) {
-  if (!file || !state.uploadTarget || state.uploadingDoc) return;
+async function uploadDocument(files, isCamera) {
+  const selected = Array.from(files || []);
+  if (!selected.length || !state.uploadTarget || state.uploadingDoc) return;
   const target = state.uploadTarget;
   const host = document.querySelector("#upload-options");
   if (host.open) host.close();
-  state.uploadingDoc = target;
-  render();
+  let completed = 0;
+  let failedFile;
   try {
-    let upload = file;
-    if (isCamera) upload = await prepareCameraImage(upload);
-    if (!allowedDocumentName.test(upload.name)) {
-      throw new Error("Choose a PDF, JPEG, PNG, or WebP file.");
+    for (let index = 0; index < selected.length; index += 1) {
+      const file = selected[index];
+      failedFile = file.name;
+      state.uploadingDoc = {
+        ...target, fileIndex: index + 1, fileCount: selected.length, completed,
+      };
+      render();
+      let upload = file;
+      if (isCamera) upload = await prepareCameraImage(upload);
+      if (!allowedDocumentName.test(upload.name)) {
+        throw new Error("Choose a PDF, JPEG, PNG, or WebP file.");
+      }
+      if (!upload.size) throw new Error("The selected file is empty.");
+      if (upload.size > MAX_UPLOAD_BYTES) {
+        if (isCamera && upload.type.startsWith("image/")) upload = await compressCameraImage(upload);
+        else if (/\.pdf$/i.test(upload.name)) throw new Error("This PDF exceeds the 3 MiB upload limit. PDFs are not compressed.");
+        else throw new Error("This file exceeds the 3 MiB upload limit.");
+      }
+      const client = state.clients.find(item => item.id === target.clientId);
+      if (!client) throw new Error("The client record is no longer available.");
+      const result = await api("/clients/" + target.clientId + "/documents", "POST", {
+        name: upload.name,
+        checklist_key: target.checklistKey,
+        rev: client.rev,
+        data: await fileBase64(upload),
+      });
+      storeClient(result.client);
+      if (state.documentsClientId === target.clientId) state.documents = [result.document, ...state.documents];
+      completed += 1;
+      failedFile = null;
+      state.uploadingDoc.completed = completed;
+      render();
     }
-    if (!upload.size) throw new Error("The selected file is empty.");
-    if (upload.size > MAX_UPLOAD_BYTES) {
-      if (isCamera && upload.type.startsWith("image/")) upload = await compressCameraImage(upload);
-      else if (/\.pdf$/i.test(upload.name)) throw new Error("This PDF exceeds the 3 MiB upload limit. PDFs are not compressed.");
-      else throw new Error("This file exceeds the 3 MiB upload limit.");
-    }
-    const client = state.clients.find(item => item.id === target.clientId);
-    if (!client) throw new Error("The client record is no longer available.");
-    const result = await api("/clients/" + target.clientId + "/documents", "POST", {
-      name: upload.name,
-      checklist_key: target.checklistKey,
-      rev: client.rev,
-      data: await fileBase64(upload),
-    });
-    storeClient(result.client);
-    if (state.documentsClientId === target.clientId) state.documents = [result.document, ...state.documents];
-    notify("Document uploaded and marked as collected.");
+    notify(completed === 1
+      ? "Document uploaded and marked as collected."
+      : completed + " documents uploaded and marked as collected.");
   } catch (error) {
     if (error.status === 409) {
       try {
@@ -544,12 +577,14 @@ async function uploadDocument(file, isCamera) {
         if (state.documentsClientId === target.clientId) {
           state.documents = await api("/clients/" + target.clientId + "/documents");
         }
-        notify("This client changed in another session. The latest data was loaded; try the upload again.");
+        const partial = completed ? "Uploaded " + completed + " of " + selected.length + " files. " : "";
+        notify(partial + "This client changed in another session. The latest data was loaded; try the upload again.");
       } catch (refreshError) {
         notify("Upload conflict; the latest client could not be reloaded: " + refreshError.message);
       }
     } else {
-      notify(error.message);
+      const partial = completed ? "Uploaded " + completed + " of " + selected.length + " files. " : "";
+      notify(partial + (failedFile ? failedFile + ": " : "") + error.message);
     }
   } finally {
     state.uploadingDoc = null;
@@ -574,11 +609,12 @@ function detailView() {
       section("Information", detailPairs([
         ["Place", client.place], ["Consumer number", client.consumer],
         ["Phone", telephoneLink(client.phone), { html: true }], ["Email", emailLink(client.email), { html: true }],
-        ["Address", client.address], ["Plant capacity (kW)", (client.capacity / 1000) + " kW"],
-        ["Work stage", stageBadge(client.stage), { html: true }], ["Paid Amount", money(amounts.paid)],
+        ["Address", client.address], ["Local body", client.localBody],
+        ["Building No.", client.buildingNo], ["Ward No.", client.wardNo],
+        ["Plant capacity (kW)", (client.capacity / 1000) + " kW", { wide: true }],
         ["Panel specifications", client.panel], ["Inverter specifications", client.inverter],
         ["Notes", client.notes, { wide: true }],
-      ])) +
+      ], "client-information")) +
       section("Financial overview", detailPairs([
         ["Contract value", money(client.contract)], ["Payment mode", client.mode],
         ["Received", money(amounts.paid)], ["Outstanding", money(amounts.outstanding)],
@@ -770,6 +806,9 @@ function editClient(client) {
     input("Phone", "phone", c.phone, "maxlength=180 inputmode=tel autocomplete=tel", "tel") +
     input("Email", "email", c.email, "maxlength=180 inputmode=email autocomplete=email", "email") +
     input("Address", "address", c.address, "maxlength=4000") +
+    input("Local body", "localBody", c.localBody, "maxlength=180") +
+    input("Building No.", "buildingNo", c.buildingNo, "maxlength=180") +
+    input("Ward No.", "wardNo", c.wardNo, "maxlength=180") +
     input("Plant capacity (kW)", "capacity", c.capacity === undefined ? "" : c.capacity / 1000,
       'min="0" max="10000" step="0.001" inputmode=decimal', "number") +
     selectField("Work stage", "stage", stageOptions, c.stage || state.session.stages[0]) +
@@ -883,9 +922,9 @@ document.addEventListener("submit", event => {
 document.addEventListener("change", async event => {
   const filePicker = event.target;
   if (filePicker.id === "upload-file-picker" || filePicker.id === "camera-file-picker") {
-    const file = filePicker.files?.[0];
+    const files = Array.from(filePicker.files || []);
     filePicker.value = "";
-    if (file) await uploadDocument(file, filePicker.id === "camera-file-picker");
+    if (files.length) await uploadDocument(files, filePicker.id === "camera-file-picker");
     return;
   }
   const checkbox = event.target.closest('input[type="checkbox"][data-document]');
@@ -938,22 +977,15 @@ document.addEventListener("click", async event => {
     } else if (action === "choose-upload") document.querySelector("#upload-file-picker").click();
     else if (action === "choose-camera") document.querySelector("#camera-file-picker").click();
     else if (action === "close-upload-options") document.querySelector("#upload-options").close();
-    else if (action === "close-attachments") document.querySelector("#attachment-dialog").close();
-    else if (action === "attachments" || action === "download-attachments") {
-      const attachments = state.documents.filter(doc => doc.checklist_key === control.dataset.document);
-      if (attachments.length === 1) openAttachment(attachments[0], action === "download-attachments");
-      else if (attachments.length > 1) attachmentDialog(control.dataset.document, attachments);
-    } else if (action === "view-attachment" || action === "download-attachment") {
+    else if (action === "view-attachment" || action === "download-attachment") {
       const attachment = state.documents.find(doc => String(doc.id) === control.dataset.id);
-      if (attachment) openAttachment(attachment, action === "download-attachment" || !attachment.mime_type);
+      if (attachment) openAttachment(attachment, action === "download-attachment");
     } else if (action === "delete-attachment") {
       const attachment = state.documents.find(doc => String(doc.id) === control.dataset.id);
       if (attachment) confirmChange("Delete attachment", "Permanently delete " + attachment.name + "? The document checklist status will not change.",
         async () => {
           await api("/documents/" + attachment.id, "DELETE", { client_id: state.id });
           state.documents = state.documents.filter(doc => doc.id !== attachment.id);
-          const attachmentsDialog = document.querySelector("#attachment-dialog");
-          if (attachmentsDialog.open) attachmentsDialog.close();
           render();
           notify("Attachment deleted.");
         }, "Delete attachment");

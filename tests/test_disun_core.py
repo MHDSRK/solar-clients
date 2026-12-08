@@ -18,6 +18,9 @@ def client_data(**overrides):
         "consumer": "",
         "email": "",
         "address": "",
+        "localBody": "",
+        "buildingNo": "",
+        "wardNo": "",
         "panel": "",
         "inverter": "",
         "notes": "",
@@ -143,6 +146,37 @@ class ClientCompatibilityTests(unittest.TestCase):
         self.assertEqual(normalized["disunRate"], 0)
         self.assertEqual(normalized["paidToDisun"], 0)
         self.assertFalse(normalized["disunRateConfigured"])
+        self.assertEqual(normalized["localBody"], "")
+        self.assertEqual(normalized["buildingNo"], "")
+        self.assertEqual(normalized["wardNo"], "")
+
+    def test_optional_location_fields_preserve_text_identifiers(self):
+        normalized = disun_core.clean(client_data(
+            localBody="North Paravur Municipality",
+            buildingNo="A/009",
+            wardNo="007",
+        ))
+        self.assertEqual(normalized["localBody"], "North Paravur Municipality")
+        self.assertEqual(normalized["buildingNo"], "A/009")
+        self.assertEqual(normalized["wardNo"], "007")
+
+    def test_retired_mnre_checklist_states_are_preserved(self):
+        normalized = disun_core.clean(client_data(collectedDocuments=["Aadhaar card", "Photo"]))
+        self.assertEqual(normalized["collectedDocuments"], ["Aadhaar card", "Photo"])
+        self.assertNotIn("Aadhaar card", disun_core.DOCUMENTS)
+        self.assertNotIn("MNRE Registration", [heading for heading, _ in disun_core.DOCUMENT_SECTIONS])
+
+    def test_photo_checklist_keys_are_active_in_requested_order(self):
+        self.assertEqual(disun_core.DOCUMENT_SECTIONS[-1], (
+            "Photos",
+            [
+                "photo_solar_panels",
+                "photo_inverter",
+                "photo_meter_mcb_dbs",
+                "photo_earthing",
+                "photo_lightning_protection",
+            ],
+        ))
 
     def test_explicit_zero_rate_is_distinct_from_an_unconfigured_rate(self):
         normalized = disun_core.clean(client_data(disunRate=0, disunRateConfigured=True))
