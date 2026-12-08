@@ -58,25 +58,110 @@ The login page is reachable at the deployment URL. Client data, documents, and e
 
 ## Document schema migration
 
-Fresh databases get the current document columns when the tables are created. Existing databases require the explicit, additive migration below before using the updated Documents tab. It adds nullable metadata columns and an index; existing document rows and file contents are preserved, and remain unclassified.
+Fresh databases get the current document columns when the tables are created. Existing databases require the explicit migration before using the Documents tab. The migration adds nullable `checklist_key`, `mime_type`, and `uploaded_at` text columns, a nullable `size` bigint column, and the `(client, checklist_key)` index. It does not backfill metadata or modify existing document/customer rows. Legacy attachments remain unclassified.
 
-1. Back up the database and test this on an isolated database or restored copy first.
-2. Set `DATABASE_URL` in the terminal for that test database.
-3. Run `python disun_core.py migrate-documents`.
-4. Verify the existing clients and attachments before applying the migration to any production database.
+The migration CLI does not use or fall back to the application's `DATABASE_URL`. It requires all of these variables:
 
-The application does not run this migration automatically. Do not point the command at production unless you have explicitly approved that operation and completed a backup.
+- `DISUN_MIGRATION_DATABASE_URL`: connection URL for the rehearsal branch.
+- `DISUN_MIGRATION_EXPECTED_ENDPOINT`: the expected Neon endpoint hostname from the Neon dashboard.
+- `DISUN_MIGRATION_BLOCKED_ENDPOINTS`: comma-separated main and backup endpoint hostnames.
+- `DISUN_MIGRATION_EXPECTED_DATABASE`: expected database name.
 
-For local testing only, set `DISUN_LOCAL_HTTP=1` and run `flask --app app run` after provisioning the database and account.
+Endpoint checks normalize Neon pooled hostnames by removing the `-pooler` suffix, so pooled and direct URLs for the same branch compare as the same endpoint. Supply credentials in the URL authority; the URL must use `sslmode=verify-full`. `channel_binding` (prefer or require) and `sslrootcert` are the only optional query parameters. Other query parameters, repeated parameters, multiple hosts, and inherited libpq connection environment settings are rejected. The validated URL parameters—not the original URL—are passed to psycopg. The migration also checks the connected database/schema, requires the existing regular `docs` table, checks table ownership and schema usage, verifies current base/metadata column and index definitions, and validates the final definitions before commit.
+
+### Isolated rehearsal
+
+1. In Neon, verify the project and endpoint identity. Create `backup-before-docs-migration-20261208` from `main`, and leave it unchanged.
+2. Create `docs-migration-rehearsal` as a separate branch from the backup. Restrict its access because a Neon branch may expose copied production data. Use synthetic records only for write tests.
+3. Open a **new PowerShell 7 terminal** for the rehearsal. Do not overwrite or display the existing production terminal's `DATABASE_URL`. Each terminal has its own environment: configure every required variable again in every new terminal. Use the same verified Python 3.12 interpreter for checks, migration, and tests:
+
+   ```powershell
+   Set-Location 'E:\VSCode\solar-clients-main'
+   $python = (Resolve-Path '.\.venv\Scripts\python.exe').Path
+   & $python -c "import sys, flask, psycopg, PIL, pypdf; assert sys.version_info[:2] == (3,12); print(sys.executable, sys.version.split()[0], 'dependencies verified.')"
+   if ($LASTEXITCODE -ne 0) { throw 'Python dependency verification failed.' }
+
+   'PGHOST','PGHOSTADDR','PGPORT','PGDATABASE','PGUSER','PGPASSWORD','PGPASSFILE',
+   'PGSERVICE','PGSERVICEFILE','PGOPTIONS','PGAPPNAME','PGCONNECT_TIMEOUT',
+   'PGCLIENTENCODING','PGTARGETSESSIONATTRS','PGSSLMODE','PGREQUIRESSL',
+   'PGSSLCOMPRESSION','PGSSLCERT','PGSSLKEY','PGSSLROOTCERT','PGSSLCRL',
+   'PGSSLCRLDIR','PGGSSENCMODE','PGCHANNELBINDING','PGSSLNEGOTIATION',
+   'PGSSLMINPROTOCOLVERSION','PGSSLMAXPROTOCOLVERSION' |
+       ForEach-Object { Remove-Item "Env:$_" -ErrorAction SilentlyContinue }
+
+   $env:DISUN_MIGRATION_DATABASE_URL = Read-Host -MaskInput "Rehearsal branch PostgreSQL URL"
+   $env:DISUN_MIGRATION_EXPECTED_ENDPOINT = Read-Host "Rehearsal endpoint hostname"
+   $env:DISUN_MIGRATION_BLOCKED_ENDPOINTS = Read-Host "Main and backup endpoint hostnames, comma-separated"
+   $env:DISUN_MIGRATION_EXPECTED_DATABASE = "neondb"
+   ```
+
+4. Verify the configured endpoint against the expected and blocked hosts, then run the read-only identity and integrity baseline. Use a read-only `REPEATABLE READ` transaction and deterministic ordered checksums over the client records and attachment bytes; compare baseline and post-migration results automatically. Do not print row contents, document contents, IDs, or connection URLs. Run production comparisons only during a controlled write-free maintenance window to avoid false differences from legitimate concurrent updates.
+5. From the project root, run the migration on that branch only:
+
+   ```powershell
+   & $python .\disun_core.py migrate-documents
+   ```
+
+6. Re-run the read-only verification in `REPEATABLE READ` and require matching client/document checksums, counts, attachment byte totals, orphan counts, and schema/index results. Run the same migration command a second time and repeat the comparison to verify repeatability.
+7. Run the guarded PostgreSQL integration tests on the rehearsal branch. Do not use `main` or the backup branch for functional write tests.
+
+`lock_timeout` is 5 seconds and `statement_timeout` is 60 seconds inside the migration transaction. These limits should be reviewed against the rehearsal's table size and index build time. The ordinary index build can block writes to `docs`; schedule rehearsal and any later approved production operation during a quiet period. Any failure in the migration transaction rolls back its DDL. Do not drop columns or indexes to reverse a successful migration. Preserve the backup branch; recovery should use a new branch restored from that backup and requires separate approval.
+
+### PostgreSQL integration test safeguards
+
+The integration suite never reads `DATABASE_URL`. It requires all four variables below together; partial configuration fails closed. It also requires a URL using `sslmode=verify-full` and rejects inherited libpq settings. Open a new PowerShell terminal and verify the same Python 3.12 interpreter and dependencies there; do not assume the migration terminal's environment is inherited.
+
+- `DISUN_TEST_DATABASE_URL`
+- `DISUN_TEST_DATABASE_EXPECTED_ENDPOINT`
+- `DISUN_TEST_DATABASE_BLOCKED_ENDPOINTS`
+- `DISUN_TEST_DATABASE_NAME`
+
+In that new PowerShell 7 terminal, clear the same `PG*` connection overrides listed above and set every test variable explicitly. The test fixture verifies the configured endpoint and database name before creating a random `solar_test_<uuid>` schema. Setup and cleanup use schema-qualified identifiers and only create/drop that exact test schema. Tests connect with the validated parameters rather than the URL string.
+
+```powershell
+$python = (Resolve-Path '.\.venv\Scripts\python.exe').Path
+& $python -c "import sys, flask, psycopg, PIL, pypdf; assert sys.version_info[:2] == (3,12); print(sys.executable, sys.version.split()[0], 'dependencies verified.')"
+if ($LASTEXITCODE -ne 0) { throw 'Python dependency verification failed.' }
+
+'PGHOST','PGHOSTADDR','PGPORT','PGDATABASE','PGUSER','PGPASSWORD','PGPASSFILE',
+'PGSERVICE','PGSERVICEFILE','PGOPTIONS','PGAPPNAME','PGCONNECT_TIMEOUT',
+'PGCLIENTENCODING','PGTARGETSESSIONATTRS','PGSSLMODE','PGREQUIRESSL',
+'PGSSLCOMPRESSION','PGSSLCERT','PGSSLKEY','PGSSLROOTCERT','PGSSLCRL',
+'PGSSLCRLDIR','PGGSSENCMODE','PGCHANNELBINDING','PGSSLNEGOTIATION',
+'PGSSLMINPROTOCOLVERSION','PGSSLMAXPROTOCOLVERSION' |
+    ForEach-Object { Remove-Item "Env:$_" -ErrorAction SilentlyContinue }
+
+$env:DISUN_TEST_DATABASE_URL = Read-Host -MaskInput "Rehearsal branch PostgreSQL URL"
+$env:DISUN_TEST_DATABASE_EXPECTED_ENDPOINT = Read-Host "Rehearsal endpoint hostname"
+$env:DISUN_TEST_DATABASE_BLOCKED_ENDPOINTS = Read-Host "Main and backup endpoint hostnames, comma-separated"
+$env:DISUN_TEST_DATABASE_NAME = "neondb"
+& $python -m unittest discover -s tests -p test_database_integration.py -v
+```
+
+The test URL must use the rehearsal endpoint and the blocked list must contain the main and backup endpoints, including their branch-specific hosts. Never configure a production or backup endpoint for this suite: its temporary-schema tests create and drop database objects.
+
+Run non-database tests with:
+
+```powershell
+& $python -m unittest discover -s tests -p test_disun_core.py -v
+```
+
+The full suite can be run after the isolated test variables are configured:
+
+```powershell
+& $python -m unittest discover -s tests -v
+```
+
+Without all required test variables, PostgreSQL integration tests are skipped; they are not counted as passed. No migration or database-backed test runs automatically.
 
 ## Safe corrective deployment
 
 No migration or deployment is automatic. Before applying this version to an existing database:
 
 1. Confirm the deployment is being built from an approved branch and commit.
-2. Back up the PostgreSQL database and test the migration against an isolated/restored copy.
-3. Set `DATABASE_URL` only for the isolated or approved database, never the production database during development.
-4. Run `python disun_core.py migrate-documents`.
+2. Create and verify a recovery branch, then rehearse on a separate isolated branch.
+3. Configure the migration-specific environment variables only in a separate rehearsal terminal.
+4. Run `.\.venv\Scripts\python.exe .\disun_core.py migrate-documents` only after explicit approval and only when its guarded endpoint is the approved target.
 5. Verify legacy clients and attachments remain unchanged and that the migration remains repeatable.
 6. Deploy the application only after migration verification succeeds.
 7. Verify login, document upload/download, mobile navigation and financial calculations with synthetic data.
