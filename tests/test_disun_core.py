@@ -160,23 +160,34 @@ class ClientCompatibilityTests(unittest.TestCase):
         self.assertEqual(normalized["buildingNo"], "A/009")
         self.assertEqual(normalized["wardNo"], "007")
 
-    def test_retired_mnre_checklist_states_are_preserved(self):
-        normalized = disun_core.clean(client_data(collectedDocuments=["Aadhaar card", "Photo"]))
-        self.assertEqual(normalized["collectedDocuments"], ["Aadhaar card", "Photo"])
-        self.assertNotIn("Aadhaar card", disun_core.DOCUMENTS)
-        self.assertNotIn("MNRE Registration", [heading for heading, _ in disun_core.DOCUMENT_SECTIONS])
+    def test_active_checklist_has_exact_sections_items_and_order(self):
+        expected = [
+            ("Basic Documents", [
+                "Aadhaar card", "PAN card", "Latest electricity bill",
+                "Land Tax", "Geo Location", "Bank Passbook",
+            ]),
+            ("Bank Documents", ["Proposal", "Signed agreement", "Vender Papers", "Plant Completed"]),
+            ("KSEB Submission", ["Anexure 1", "Anexure 2", "Anexure 3", "Completion Certificate"]),
+            ("Photos", [
+                "Plant Photos", "photo_solar_panels", "photo_inverter", "photo_earthing",
+                "photo_lightning_protection", "photo_meter_mcb_dbs",
+            ]),
+        ]
+        self.assertEqual(disun_core.DOCUMENT_SECTIONS, expected)
+        self.assertEqual(len(disun_core.DOCUMENTS), 20)
+        self.assertEqual(disun_core.DOCUMENTS, [
+            key for _, section in expected for key in section
+        ])
+        self.assertEqual(len(set(disun_core.DOCUMENTS)), 20)
 
-    def test_photo_checklist_keys_are_active_in_requested_order(self):
-        self.assertEqual(disun_core.DOCUMENT_SECTIONS[-1], (
-            "Photos",
-            [
-                "photo_solar_panels",
-                "photo_inverter",
-                "photo_meter_mcb_dbs",
-                "photo_earthing",
-                "photo_lightning_protection",
-            ],
-        ))
+    def test_inactive_checklist_states_remain_preserved(self):
+        historical = [
+            "Property/ownership proof", "Bank details", "Photo",
+            "Panels Sl.No", "Inverter Spec", "Loan Completion",
+        ]
+        normalized = disun_core.clean(client_data(collectedDocuments=historical))
+        self.assertEqual(normalized["collectedDocuments"], historical)
+        self.assertTrue(set(historical).isdisjoint(disun_core.DOCUMENTS))
 
     def test_explicit_zero_rate_is_distinct_from_an_unconfigured_rate(self):
         normalized = disun_core.clean(client_data(disunRate=0, disunRateConfigured=True))

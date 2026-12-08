@@ -169,10 +169,10 @@ function metrics(clients) {
     ["Payments received", money(summary.paid), "wallet", "Collected to date"],
     ["Outstanding payments", money(summary.outstanding), "clock-3", "Remaining to collect"],
     ["Total expenses", money(summary.spent), "receipt", "Recorded project costs"],
-    ["Profit / loss", money(summary.net), "trending-up",
+    ["Profit / loss", summary.unconfiguredRates ? "-" : money(summary.net), "trending-up",
       summary.unconfiguredRates ? summary.unconfiguredRates + " client DiSun rate(s) not configured" :
         "Customer payments received minus total supplier cost and recorded expenses"],
-    ["Expected final profit", money(summary.expectedFinalProfit), "trending-up",
+    ["Expected final profit", summary.unconfiguredRates ? "-" : money(summary.expectedFinalProfit), "trending-up",
       summary.unconfiguredRates ? summary.unconfiguredRates + " client DiSun rate(s) not configured" :
         "Projected profit after full contract payment, based on currently recorded costs"]
   ];
@@ -182,9 +182,10 @@ function metrics(clients) {
       : label === "Expected final profit"
         ? "Projected profit after full contract payment, based on currently recorded costs."
         : "";
+    const incompleteRates = summary.unconfiguredRates > 0;
     return '<article class="stat ' + (index >= 7 ? "hero" : "") + '"><div class="stat-top"><span>' + esc(label) + '</span><span class="stat-icon">' +
-    icon(glyph) + '</span></div><div class="stat-value' + (index === 7 ? " " + (summary.net > 0 ? "positive" : summary.net < 0 ? "negative" : "neutral-value") :
-      index === 8 ? " " + (summary.expectedFinalProfit > 0 ? "positive" : summary.expectedFinalProfit < 0 ? "negative" : "neutral-value") : "") +
+    icon(glyph) + '</span></div><div class="stat-value' + (index === 7 ? " " + (incompleteRates ? "neutral-value" : summary.net > 0 ? "positive" : summary.net < 0 ? "negative" : "neutral-value") :
+      index === 8 ? " " + (incompleteRates ? "neutral-value" : summary.expectedFinalProfit > 0 ? "positive" : summary.expectedFinalProfit < 0 ? "negative" : "neutral-value") : "") +
     '" title="' + esc(tooltip) + '">' + esc(value) + '</div><div class="stat-note">' + esc(note) + '</div></article>';
   }).join("") + '</section>';
 }
@@ -268,7 +269,6 @@ function detailPairs(pairs, className = "") {
     '>' + esc(key) + '</dt><dd' +
     (options.tone ? ' class="' + options.tone + '"' : "") + '>' +
     (options.html ? value : esc(value || "—")) +
-    (options.note ? '<small class="financial-status">' + esc(options.note) + '</small>' : "") +
     '</dd></div>').join("") + '</dl>';
 }
 
@@ -326,8 +326,6 @@ function documentList() {
       state.uploadingDoc.completed + '" aria-label="Upload progress"></progress></div>'
     : "";
   const checklistKeys = new Set(state.session.documents.flatMap(([, names]) => names));
-  const archivedDocuments = state.session.archivedDocuments || [];
-  const archivedKeys = new Set(archivedDocuments.flatMap(([, names]) => names));
   const rows = names => names.map(name => {
     const attachments = docs.filter(doc => doc.checklist_key === name);
     const label = documentLabel(name);
@@ -345,53 +343,57 @@ function documentList() {
   const groups = state.session.documents.map(([heading, names]) =>
     '<section class="document-group"><h3>' + esc(documentLabel(heading)) + '</h3><ul class="document-checklist">' +
       rows(names) + '</ul></section>').join("");
-  const historical = archivedDocuments.map(([heading, names]) => {
-    const items = names.map(name => {
-      const attachments = docs.filter(doc => doc.checklist_key === name);
-      return attachments.length
-        ? '<div class="historical-document"><h4>' + esc(documentLabel(name)) +
-          '</h4><ul class="checklist-attachments">' + attachments.map(attachmentRow).join("") + '</ul></div>'
-        : "";
-    }).join("");
-    return items
-      ? '<div class="historical-attachments"><h3>' + esc(heading) + '</h3>' + items + '</div>'
-      : "";
-  }).join("");
-  const unlinked = docs.filter(doc => !checklistKeys.has(doc.checklist_key) && !archivedKeys.has(doc.checklist_key));
-  const legacy = unlinked.length
-    ? '<div class="legacy-attachments"><p class="note">Legacy attachments not linked to a checklist item</p>' +
-      '<ul class="checklist-attachments">' + unlinked.map(attachmentRow).join("") + '</ul></div>'
+  const legacyGroups = new Map();
+  for (const doc of docs) {
+    if (checklistKeys.has(doc.checklist_key)) continue;
+    const key = doc.checklist_key || "";
+    if (!legacyGroups.has(key)) legacyGroups.set(key, []);
+    legacyGroups.get(key).push(doc);
+  }
+  const legacy = legacyGroups.size
+    ? '<div class="legacy-attachments"><h3>Historical attachments</h3>' +
+      '<p class="note">Attachments from inactive or unclassified checklist items remain available here.</p>' +
+      [...legacyGroups].map(([key, attachments]) =>
+        '<div class="historical-document"><h4>' +
+        esc(key ? documentLabel(key) : "Unclassified legacy attachment") +
+        '</h4><ul class="checklist-attachments">' + attachments.map(attachmentRow).join("") +
+        '</ul></div>').join("") + '</div>'
     : "";
   return '<section class="panel"><div class="panel-head"><h2>Documents</h2></div>' + uploading +
-    '<div class="document-groups">' + groups + historical + legacy + '</div></section>';
+    '<div class="document-groups">' + groups + legacy + '</div></section>';
 }
 
 function documentLabel(key) {
   const labels = {
-    "KSEB Submition": "KSEB Submission",
+    "Aadhaar card": "Adhar Card",
+    "PAN card": "Pan Card",
+    "Latest electricity bill": "KSEB Bill",
+    "Geo Location": "Geotag Photo",
+    "Signed agreement": "Agreement",
     "Anexure 1": "Annexure 1",
     "Anexure 2": "Annexure 2",
     "Anexure 3": "Annexure 3",
     "Panels Sl.No": "Panel Serial Numbers",
     "Inverter Spec": "Inverter Specifications",
-    photo_solar_panels: "Solar Panels",
+    "Completion Certificate": "Completion",
+    "Plant Photos": "Plant",
+    photo_solar_panels: "Panels",
     photo_inverter: "Inverter",
     photo_meter_mcb_dbs: "Meter & MCB DBs",
     photo_earthing: "Earthing",
-    photo_lightning_protection: "Lightning Protection",
+    photo_lightning_protection: "Lightning arrester",
   };
   return labels[key] || key;
 }
 
 function attachmentRow(doc) {
-  return '<li class="checklist-attachment"><div class="attachment-name"><span>' + esc(doc.name) +
-    '</span><small>' + formatFileSize(doc.size) + '</small></div><div class="attachment-actions">' +
-    '<button type="button" class="iconbtn" data-act="view-attachment" data-id="' + doc.id +
-    '" aria-label="View ' + esc(doc.name) + '" title="View attachment">' + icon("eye") + '</button>' +
-    '<button type="button" class="iconbtn" data-act="download-attachment" data-id="' + doc.id +
-    '" aria-label="Download ' + esc(doc.name) + '" title="Download attachment">' + icon("download") + '</button>' +
-    '<button type="button" class="iconbtn document-delete" data-act="delete-attachment" data-id="' + doc.id +
-    '" aria-label="Delete ' + esc(doc.name) + '" title="Delete attachment">' + icon("trash-2") + '</button></div></li>';
+  return '<li class="checklist-attachment"><div class="attachment-name"><a class="attachment-open" href="' +
+    esc(attachmentUrl(doc.id)) + '" target="_blank" rel="noopener" aria-label="Open ' + esc(doc.name) + '">' +
+    esc(doc.name) + '</a><small>' + formatFileSize(doc.size) + '</small></div><div class="attachment-actions">' +
+    '<button type="button" class="attachment-action" data-act="download-attachment" data-id="' + doc.id +
+    '" aria-label="Download ' + esc(doc.name) + '">' + icon("download") + '<span>Download</span></button>' +
+    '<button type="button" class="attachment-action document-delete" data-act="delete-attachment" data-id="' + doc.id +
+    '" aria-label="Delete ' + esc(doc.name) + '">' + icon("trash-2") + '<span>Delete</span></button></div></li>';
 }
 
 function formatFileSize(size) {
@@ -601,10 +603,12 @@ function detailView() {
   const progress = paused ? 0 : Math.round(progressIndex / (state.session.stages.length - 1) * 100);
   let content;
   if (state.tab === "overview") {
-    const netTone = amounts.net > 0 ? "positive" : amounts.net < 0 ? "negative" : "neutral-value";
-    const expectedTone = amounts.expectedFinalProfit > 0 ? "positive" :
-      amounts.expectedFinalProfit < 0 ? "negative" : "neutral-value";
-    const incomplete = client.disunRateConfigured ? "" : "Incomplete: DiSun Rate not configured";
+    const rateConfigured = client.disunRateConfigured === true;
+    const netTone = !rateConfigured ? "neutral-value" :
+      amounts.net > 0 ? "positive" : amounts.net < 0 ? "negative" : "neutral-value";
+    const expectedTone = !rateConfigured ? "neutral-value" :
+      amounts.expectedFinalProfit > 0 ? "positive" :
+        amounts.expectedFinalProfit < 0 ? "negative" : "neutral-value";
     content = '<div class="detail-grid">' +
       section("Information", detailPairs([
         ["Place", client.place], ["Consumer number", client.consumer],
@@ -619,17 +623,15 @@ function detailView() {
         ["Contract value", money(client.contract)], ["Payment mode", client.mode],
         ["Received", money(amounts.paid)], ["Outstanding", money(amounts.outstanding)],
         ["Expenses", money(amounts.spent)],
-        ["Profit / loss", money(amounts.net), {
+        ["Profit / loss", rateConfigured ? money(amounts.net) : "-", {
           tone: netTone,
           title: "Customer payments received minus total supplier cost and recorded expenses.",
-          note: incomplete,
         }],
-        ["Expected final profit", money(amounts.expectedFinalProfit), {
+        ["Expected final profit", rateConfigured ? money(amounts.expectedFinalProfit) : "-", {
           tone: expectedTone,
           wide: true,
           className: "expected-profit",
           title: "Projected profit after full contract payment, based on currently recorded costs.",
-          note: incomplete,
         }],
       ])) + '</div>';
   } else if (state.tab === "documents") {
@@ -977,9 +979,9 @@ document.addEventListener("click", async event => {
     } else if (action === "choose-upload") document.querySelector("#upload-file-picker").click();
     else if (action === "choose-camera") document.querySelector("#camera-file-picker").click();
     else if (action === "close-upload-options") document.querySelector("#upload-options").close();
-    else if (action === "view-attachment" || action === "download-attachment") {
+    else if (action === "download-attachment") {
       const attachment = state.documents.find(doc => String(doc.id) === control.dataset.id);
-      if (attachment) openAttachment(attachment, action === "download-attachment");
+      if (attachment) openAttachment(attachment, true);
     } else if (action === "delete-attachment") {
       const attachment = state.documents.find(doc => String(doc.id) === control.dataset.id);
       if (attachment) confirmChange("Delete attachment", "Permanently delete " + attachment.name + "? The document checklist status will not change.",

@@ -50,8 +50,8 @@ The login page is reachable at the deployment URL. Client data, documents, and e
 
 ## Data and limits
 
-- The Documents tab tracks collection status per client across MNRE Registration, Loan Documents, KSEB Submition, and Completion. Checklist state is stored with each client record.
-- PostgreSQL stores client records, sessions, and uploaded document bytes. New attachments are linked to a checklist item with validated MIME type, size, and upload time. Existing attachments remain intact and unclassified until a user uploads a new, linked file; their checklist category is never guessed from the filename. Include the database in your backup plan.
+- The Documents tab tracks collection status across Basic Documents, Bank Documents, KSEB Submission, and Photos. Its twenty active checklist items use stable keys stored with each client record.
+- PostgreSQL stores client records, sessions, and uploaded document bytes. New attachments require a valid checklist item and are stored with validated MIME type, size, and upload time. Attachments from inactive or unclassified historical items remain visible until safely resolved. Include the database in your backup plan.
 - DiSun Rate and Paid to DiSun are stored as integer paise inside each client's JSON record. Legacy clients without these values load with a zero rate marked as unconfigured. Profit / loss is customer payments received minus DiSun Rate and ordinary project expenses. Expected final profit is Contract Value minus DiSun Rate and ordinary project expenses. Paid to DiSun only changes the supplier balance and is not deducted from either profit metric. Expected final profit is calculated on demand and is not stored separately.
 - The previous Cloud preview uses SQLite. Its demo records and credentials are intentionally absent from this package. GitHub and Vercel deploy the code, while your database stores your records.
 - Image structure validation uses pinned Pillow; PDF structure and encryption validation uses pinned pypdf. These dependencies verify decodeability and structure, not malware.

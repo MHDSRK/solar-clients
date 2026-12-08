@@ -553,22 +553,50 @@ class DatabaseIntegrationTests(unittest.TestCase):
             set(keys),
         )
 
-    def test_retired_mnre_attachments_remain_listable_but_cannot_be_uploaded(self):
+    def test_all_active_categories_support_repeated_uploads_and_auto_check(self):
+        self._migration()
+        revision = 1
+        for key in disun_core.DOCUMENTS:
+            for index in range(2):
+                with self.subTest(key=key, upload=index + 1):
+                    uploaded, _ = self._upload_for_key(
+                        revision, key, filename=f"active-{len(key)}-{index}.png"
+                    )
+                    self.assertEqual(uploaded.status, 201)
+                    response = json.loads(uploaded.wfile.getvalue())
+                    self.assertEqual(response["document"]["checklist_key"], key)
+                    self.assertIn(key, response["client"]["collectedDocuments"])
+                    revision = response["client"]["rev"]
+
+        listing = self._handler("GET", f"/api/clients/{self.client_id}/documents")
+        attachments = json.loads(listing.wfile.getvalue())
+        self.assertEqual(len(attachments), 40)
+        self.assertEqual(
+            {key: sum(doc["checklist_key"] == key for doc in attachments)
+             for key in disun_core.DOCUMENTS},
+            {key: 2 for key in disun_core.DOCUMENTS},
+        )
+
+    def test_removed_category_attachments_remain_listable_but_cannot_be_uploaded(self):
         self._migration()
         contents = self._synthetic_png()
         with self._database() as connection:
             connection.execute(
                 "INSERT INTO docs(client,name,data,checklist_key) VALUES(%s,%s,%s,%s)",
-                (self.client_id, "legacy-mnre.png", contents, "Aadhaar card"),
+                (self.client_id, "legacy-panel-serial.png", contents, "Panels Sl.No"),
             )
 
         listing = self._handler("GET", f"/api/clients/{self.client_id}/documents")
         legacy_documents = json.loads(listing.wfile.getvalue())
         self.assertEqual(len(legacy_documents), 1)
-        self.assertEqual(legacy_documents[0]["checklist_key"], "Aadhaar card")
+        self.assertEqual(legacy_documents[0]["checklist_key"], "Panels Sl.No")
+        self.assertEqual(legacy_documents[0]["name"], "legacy-panel-serial.png")
+        self.assertEqual(self._document_rows()[0]["data"], contents)
 
-        rejected, _ = self._upload_for_key(1, "Aadhaar card", filename="new-mnre.png")
-        self.assertEqual(rejected.status, 400)
+        for key in disun_core.HISTORICAL_DOCUMENTS:
+            with self.subTest(key=key):
+                rejected, _ = self._upload_for_key(1, key, filename="new-historical.png")
+                self.assertEqual(rejected.status, 400)
         self.assertEqual(len(self._document_rows()), 1)
 
     def test_missing_and_invalid_checklist_keys_are_rejected_without_changes(self):

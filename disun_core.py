@@ -35,19 +35,23 @@ STAGES = ["New Client", "Docs Collected", "Loan Applied", "Feasibility Booked",
           "Docs Submitted", "Inspection", "Meter Installed", "Finished"]
 MODES = ["Cash", "Bank Transfer", "UPI", "Cheque", "Loan", "Other"]
 DOCUMENT_SECTIONS = [
-    ("Loan Documents", ["Proposal", "Signed agreement", "Vender Papers"]),
-    ("KSEB Submition", ["Anexure 1", "Anexure 2", "Anexure 3"]),
-    ("Completion", ["Plant Photos", "Panels Sl.No", "Inverter Spec",
-                    "Completion Certificate", "Loan Completion"]),
-    ("Photos", ["photo_solar_panels", "photo_inverter", "photo_meter_mcb_dbs",
-                "photo_earthing", "photo_lightning_protection"]),
+    ("Basic Documents", [
+        "Aadhaar card", "PAN card", "Latest electricity bill",
+        "Land Tax", "Geo Location", "Bank Passbook",
+    ]),
+    ("Bank Documents", ["Proposal", "Signed agreement", "Vender Papers", "Plant Completed"]),
+    ("KSEB Submission", ["Anexure 1", "Anexure 2", "Anexure 3", "Completion Certificate"]),
+    ("Photos", [
+        "Plant Photos", "photo_solar_panels", "photo_inverter", "photo_earthing",
+        "photo_lightning_protection", "photo_meter_mcb_dbs",
+    ]),
 ]
 DOCUMENTS = [name for _, section in DOCUMENT_SECTIONS for name in section]
-RETIRED_DOCUMENTS = [
-    "Aadhaar card", "PAN card", "Latest electricity bill", "Property/ownership proof",
-    "Bank details", "Photo", "Geo Location",
+HISTORICAL_DOCUMENTS = [
+    "Property/ownership proof", "Bank details", "Photo",
+    "Panels Sl.No", "Inverter Spec", "Loan Completion",
 ]
-ALL_DOCUMENTS = DOCUMENTS + RETIRED_DOCUMENTS
+ALL_DOCUMENTS = DOCUMENTS + HISTORICAL_DOCUMENTS
 FIELDS = [
     "name", "place", "phone", "consumer", "email", "address", "localBody",
     "buildingNo", "wardNo", "panel", "inverter", "notes",
@@ -694,9 +698,7 @@ class Handler(BaseHTTPRequestHandler):
         username, token = self.session()
         if method == "GET" and path == "/api/session":
             return self.send(200, dict(username=username, default=USERNAME, stages=STAGES, modes=MODES,
-                                       documents=DOCUMENT_SECTIONS,
-                                       archivedDocuments=[("Historical MNRE attachments", RETIRED_DOCUMENTS)],
-                                       preview=False))
+                                       documents=DOCUMENT_SECTIONS, preview=False))
         if not username:
             return self.error(401, "Sign in to continue.")
         if method == "POST" and path == "/api/logout":
