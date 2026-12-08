@@ -9,6 +9,8 @@ import os
 import re
 import secrets
 import psycopg
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 import sys
 import time
@@ -61,12 +63,27 @@ USERNAME = os.environ.get("DISUN_USERNAME", "admin")
 INSECURE = os.environ.get("DISUN_LOCAL_HTTP") == "1" and os.environ.get("VERCEL") != "1"
 TTL = 8 * 3600
 DUMMY_SALT = secrets.token_bytes(16)
+LIBPQ_ENVIRONMENT_SETTINGS = {
+    "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD",
+    "PGPASSFILE", "PGSERVICE", "PGSERVICEFILE", "PGOPTIONS", "PGAPPNAME",
+    "PGCONNECT_TIMEOUT", "PGCLIENTENCODING", "PGTARGETSESSIONATTRS",
+    "PGSSLMODE", "PGREQUIRESSL", "PGSSLCOMPRESSION", "PGSSLCERT", "PGSSLKEY",
+    "PGSSLROOTCERT", "PGSSLCRL", "PGSSLCRLDIR", "PGGSSENCMODE",
+    "PGCHANNELBINDING", "PGSSLNEGOTIATION", "PGSSLMINPROTOCOLVERSION",
+    "PGSSLMAXPROTOCOLVERSION",
+}
+NEON_URL_QUERY_PARAMETERS = {"sslmode", "channel_binding", "sslrootcert"}
+NEON_CONNECTION_PARAMETERS = {
+    "host", "user", "password", "dbname", "port", "sslmode",
+    "channel_binding", "sslrootcert",
+}
 
 @contextmanager
-def database():
-    if not DATABASE_URL:
+def database(database_url=None):
+    target_url = DATABASE_URL if database_url is None else database_url
+    if not target_url:
         raise psycopg.OperationalError("Database configuration missing.")
-    with psycopg.connect(DATABASE_URL, connect_timeout=8, row_factory=dict_row) as conn:
+    with psycopg.connect(target_url, connect_timeout=8, row_factory=dict_row) as conn:
         yield conn
 
 def init():
@@ -87,13 +104,278 @@ def init():
         CREATE INDEX IF NOT EXISTS docs_client_id ON docs(client);
         """)
 
-def migrate_documents():
-    with database() as db:
-        db.execute("ALTER TABLE docs ADD COLUMN IF NOT EXISTS checklist_key TEXT")
-        db.execute("ALTER TABLE docs ADD COLUMN IF NOT EXISTS mime_type TEXT")
-        db.execute("ALTER TABLE docs ADD COLUMN IF NOT EXISTS uploaded_at TEXT")
-        db.execute("ALTER TABLE docs ADD COLUMN IF NOT EXISTS size BIGINT")
-        db.execute("CREATE INDEX IF NOT EXISTS docs_client_checklist ON docs(client, checklist_key)")
+def canonical_neon_endpoint(endpoint):
+    if not isinstance(endpoint, str) or not endpoint:
+        raise ValueError("A Neon endpoint hostname is required.")
+    host = endpoint.strip().lower().rstrip(".")
+    if any(char in host for char in "/:@?#") or not host.endswith(".neon.tech"):
+        raise ValueError("Expected a Neon endpoint hostname.")
+    labels = host.split(".")
+    if (len(labels) < 5 or any(not re.fullmatch(r"[a-z0-9-]+", label) for label in labels) or
+            not re.fullmatch(r"ep-[a-z0-9][a-z0-9-]*", labels[0].removesuffix("-pooler"))):
+        raise ValueError("Expected a Neon endpoint hostname.")
+    if labels[0].endswith("-pooler"):
+        labels[0] = labels[0][:-7]
+    return ".".join(labels)
+
+
+def _validated_neon_connection(database_url, expected_endpoint, blocked_endpoints):
+    if not isinstance(database_url, str) or not database_url:
+        raise ValueError("The migration database URL is required.")
+    if not isinstance(expected_endpoint, str) or not expected_endpoint:
+        raise ValueError("The expected Neon endpoint is required.")
+    if not isinstance(blocked_endpoints, str) or not blocked_endpoints.strip():
+        raise ValueError("Blocked Neon endpoints must be configured.")
+    inherited_settings = {
+        name.upper() for name, value in os.environ.items()
+        if value and name.upper() in LIBPQ_ENVIRONMENT_SETTINGS
+    }
+    if inherited_settings:
+        raise ValueError("Inherited libpq environment settings are not allowed.")
+    try:
+        parsed_url = urlsplit(database_url)
+        hostname = parsed_url.hostname
+        url_port = parsed_url.port
+    except ValueError:
+        raise ValueError("The migration database configuration is invalid.") from None
+    if (parsed_url.scheme not in {"postgres", "postgresql"} or not hostname or
+            parsed_url.username is None or not parsed_url.password or
+            not parsed_url.path.strip("/") or parsed_url.fragment):
+        raise ValueError("The migration database configuration must be a PostgreSQL URL.")
+    query = parse_qs(parsed_url.query, keep_blank_values=True)
+    if (any(len(values) != 1 for values in query.values()) or
+            set(query) - NEON_URL_QUERY_PARAMETERS):
+        raise ValueError("The migration database URL contains unsupported or ambiguous parameters.")
+    try:
+        connection = conninfo_to_dict(database_url)
+    except (psycopg.ProgrammingError, TypeError, ValueError):
+        raise ValueError("The migration database connection configuration is invalid.") from None
+    if set(connection) - NEON_CONNECTION_PARAMETERS:
+        raise ValueError("The migration database connection parameters are unsupported.")
+    host = connection.get("host")
+    port = connection.get("port")
+    if (not isinstance(host, str) or not host or "," in host or
+            (url_port is not None and url_port != 5432) or
+            (port is not None and port != "5432")):
+        raise ValueError("The migration database connection parameters are ambiguous.")
+    if connection.get("sslmode") != "verify-full":
+        raise ValueError("TLS with full server identity verification is required.")
+    if connection.get("channel_binding") not in (None, "prefer", "require"):
+        raise ValueError("The configured channel binding mode is not supported.")
+
+    actual_endpoint = canonical_neon_endpoint(host)
+    expected = canonical_neon_endpoint(expected_endpoint)
+    blocked_names = [item.strip() for item in blocked_endpoints.split(",")]
+    if not blocked_names or any(not item for item in blocked_names):
+        raise ValueError("Blocked Neon endpoints must be configured.")
+    blocked = [canonical_neon_endpoint(item) for item in blocked_names]
+    if actual_endpoint in blocked:
+        raise ValueError("The configured endpoint is blocked for migration.")
+    if actual_endpoint != expected:
+        raise ValueError("The configured endpoint does not match the expected rehearsal endpoint.")
+    return connection, actual_endpoint
+
+
+def validated_neon_connection_parameters(database_url, expected_endpoint, blocked_endpoints):
+    return _validated_neon_connection(database_url, expected_endpoint, blocked_endpoints)[0]
+
+
+def validate_neon_database_target(database_url, expected_endpoint, blocked_endpoints):
+    return _validated_neon_connection(database_url, expected_endpoint, blocked_endpoints)[1]
+
+
+@contextmanager
+def _migration_database(connection_parameters):
+    with psycopg.connect(
+        **connection_parameters, connect_timeout=8, row_factory=dict_row
+    ) as conn:
+        yield conn
+
+
+def _validate_migration_schema(schema):
+    if (not isinstance(schema, str) or
+            not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", schema) or
+            schema in {"information_schema", "pg_catalog"}):
+        raise ValueError("The migration schema name is invalid.")
+
+
+def _validate_base_columns(columns):
+    expected = {
+        "id": ("bigint", "int8", "NO", "YES", "BY DEFAULT"),
+        "client": ("bigint", "int8", "NO", "NO", None),
+        "name": ("text", "text", "NO", "NO", None),
+        "data": ("bytea", "bytea", "NO", "NO", None),
+    }
+    for name, definition in expected.items():
+        row = columns.get(name)
+        if row is None or (
+                row["data_type"], row["udt_name"], row["is_nullable"],
+                row["is_identity"], row["identity_generation"]
+        ) != definition or row["column_default"] is not None or row["is_generated"] != "NEVER":
+            raise ValueError("The existing document table has an incompatible base-column definition.")
+
+
+def _validate_metadata_columns(columns):
+    expected = {
+        "checklist_key": ("text", "text"),
+        "mime_type": ("text", "text"),
+        "uploaded_at": ("text", "text"),
+        "size": ("bigint", "int8"),
+    }
+    for name, row in columns.items():
+        if name not in expected:
+            continue
+        if ((row["data_type"], row["udt_name"], row["is_nullable"]) != (*expected[name], "YES") or
+                row["column_default"] is not None or row["is_identity"] != "NO" or
+                row["identity_generation"] is not None or row["is_generated"] != "NEVER"):
+            raise ValueError("An existing document metadata column has a conflicting definition.")
+    return [name for name in expected if name not in columns]
+
+
+def _validate_migration_target(target):
+    if target is None or target["table_kind"] != "r":
+        raise ValueError("The target document table is missing or is not a regular table.")
+    if not target["owns_table"] or not target["schema_usage"]:
+        raise ValueError("The connected role lacks required document migration permissions.")
+
+
+def _index_definition_is_expected(index, schema="public"):
+    expected_definition = (
+        f"CREATE INDEX docs_client_checklist ON {schema}.docs "
+        "USING btree (client, checklist_key)"
+    )
+    return bool(index) and (
+        index["index_kind"] == "i" and
+        index["table_name"] == "docs" and
+        index["is_valid"] and
+        index["is_ready"] and
+        not index["is_unique"] and
+        index["access_method"] == "btree" and
+        index["total_attributes"] == 2 and
+        index["key_attributes"] == 2 and
+        index["has_predicate"] is False and
+        index["has_expressions"] is False and
+        index["indexed_columns"] == ["client", "checklist_key"] and
+        " ".join(index["definition"].split()) == expected_definition
+    )
+
+
+def _migration_index(db, schema):
+    return db.execute("""
+        SELECT index_relation.relkind AS index_kind,
+               table_relation.relname AS table_name,
+               index_data.indisvalid AS is_valid,
+               index_data.indisready AS is_ready,
+               index_data.indisunique AS is_unique,
+               access_method.amname AS access_method,
+               index_data.indnatts AS total_attributes,
+               index_data.indnkeyatts AS key_attributes,
+               index_data.indpred IS NOT NULL AS has_predicate,
+               index_data.indexprs IS NOT NULL AS has_expressions,
+               ARRAY(
+                   SELECT attribute.attname
+                   FROM unnest(index_data.indkey) WITH ORDINALITY AS key(attnum, ordinal)
+                   JOIN pg_attribute AS attribute
+                     ON attribute.attrelid = index_data.indrelid
+                    AND attribute.attnum = key.attnum
+                   WHERE key.ordinal <= index_data.indnkeyatts
+                   ORDER BY key.ordinal
+               ) AS indexed_columns,
+               pg_get_indexdef(index_relation.oid) AS definition
+        FROM pg_class AS index_relation
+        JOIN pg_namespace AS index_schema ON index_schema.oid = index_relation.relnamespace
+        LEFT JOIN pg_index AS index_data ON index_data.indexrelid = index_relation.oid
+        LEFT JOIN pg_class AS table_relation ON table_relation.oid = index_data.indrelid
+        LEFT JOIN pg_am AS access_method ON access_method.oid = index_relation.relam
+        WHERE index_schema.nspname = %s AND index_relation.relname = %s
+    """, (schema, "docs_client_checklist")).fetchone()
+
+
+def _validate_migration_index(index, schema):
+    if index is not None and not _index_definition_is_expected(index, schema):
+        raise ValueError("The existing document checklist index has a conflicting definition.")
+
+
+def _document_checklist_index_statement(schema):
+    return sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} USING btree ({}, {})").format(
+        sql.Identifier("docs_client_checklist"),
+        sql.Identifier(schema, "docs"),
+        sql.Identifier("client"),
+        sql.Identifier("checklist_key"),
+    )
+
+
+def migrate_documents(database_url=None, expected_endpoint=None, blocked_endpoints=None,
+                      expected_database=None, schema="public"):
+    connection_parameters = validated_neon_connection_parameters(
+        database_url, expected_endpoint, blocked_endpoints
+    )
+    _validate_migration_schema(schema)
+    if not isinstance(expected_database, str) or not expected_database:
+        raise ValueError("The expected migration database name is required.")
+    with _migration_database(connection_parameters) as db:
+        db.execute("SET LOCAL lock_timeout = '5s'")
+        db.execute("SET LOCAL statement_timeout = '60s'")
+        identity = db.execute("""
+            SELECT current_database() AS database_name,
+                   current_schema() AS current_schema
+        """).fetchone()
+        if identity["database_name"] != expected_database or identity["current_schema"] != schema:
+            raise ValueError("The connected database or active schema does not match the migration target.")
+
+        target = db.execute("""
+            SELECT relation.relkind AS table_kind,
+                   (role.rolsuper OR
+                    pg_get_userbyid(relation.relowner) = current_user OR
+                    pg_has_role(current_user, relation.relowner, 'USAGE')) AS owns_table,
+                   has_schema_privilege(current_user, namespace.oid, 'USAGE') AS schema_usage
+            FROM pg_namespace AS namespace
+            JOIN pg_class AS relation ON relation.relnamespace = namespace.oid
+            JOIN pg_roles AS role ON role.rolname = current_user
+            WHERE namespace.nspname = %s AND relation.relname = %s
+        """, (schema, "docs")).fetchone()
+        _validate_migration_target(target)
+
+        rows = db.execute("""
+            SELECT column_name, data_type, udt_name, is_nullable, column_default,
+                   is_identity, identity_generation, is_generated
+            FROM information_schema.columns
+            WHERE table_schema = %s AND table_name = %s
+        """, (schema, "docs")).fetchall()
+        columns = {row["column_name"]: row for row in rows}
+        _validate_base_columns(columns)
+        missing_columns = _validate_metadata_columns(columns)
+        index = _migration_index(db, schema)
+        _validate_migration_index(index, schema)
+
+        column_types = {
+            "checklist_key": sql.SQL("TEXT"),
+            "mime_type": sql.SQL("TEXT"),
+            "uploaded_at": sql.SQL("TEXT"),
+            "size": sql.SQL("BIGINT"),
+        }
+        table_identifier = sql.Identifier(schema, "docs")
+        for name in missing_columns:
+            db.execute(
+                sql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS {} {}").format(
+                    table_identifier, sql.Identifier(name), column_types[name]
+                )
+            )
+        if index is None:
+            db.execute(_document_checklist_index_statement(schema))
+
+        final_rows = db.execute("""
+            SELECT column_name, data_type, udt_name, is_nullable, column_default,
+                   is_identity, identity_generation, is_generated
+            FROM information_schema.columns
+            WHERE table_schema = %s AND table_name = %s
+        """, (schema, "docs")).fetchall()
+        final_columns = {row["column_name"]: row for row in final_rows}
+        if _validate_metadata_columns(final_columns):
+            raise ValueError("The document metadata migration did not produce the expected columns.")
+        final_index = _migration_index(db, schema)
+        if not _index_definition_is_expected(final_index, schema):
+            raise ValueError("The document checklist index did not reach the expected definition.")
 
 def password_hash(password, salt):
     return hashlib.scrypt(password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64*1024*1024)
@@ -351,7 +633,39 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
         except psycopg.Error as exc:
-            print(type(exc).__name__, file=sys.stderr)
+            path = urlsplit(self.path).path
+            if re.fullmatch(r"/api/clients/[0-9]+/documents", path):
+                endpoint = "/api/clients/{id}/documents"
+            elif re.fullmatch(r"/api/clients/[0-9]+", path):
+                endpoint = "/api/clients/{id}"
+            elif re.fullmatch(r"/api/documents/[0-9]+", path):
+                endpoint = "/api/documents/{id}"
+            elif path in {
+                "/api/session", "/api/login", "/api/logout", "/api/clients", "/api/export",
+            }:
+                endpoint = path
+            else:
+                endpoint = "<other>"
+
+            method = self.command if self.command in {"GET", "HEAD", "POST", "PUT", "DELETE"} else "OTHER"
+            diag = getattr(exc, "diag", None)
+
+            def diagnostic_field(name):
+                value = getattr(diag, name, None)
+                return value[:128] if isinstance(value, str) and value else None
+
+            sqlstate = getattr(exc, "sqlstate", None)
+            print(json.dumps({
+                "event": "postgres_error",
+                "exception": type(exc).__name__,
+                "sqlstate": sqlstate if isinstance(sqlstate, str) else None,
+                "method": method,
+                "endpoint": endpoint,
+                "schema": diagnostic_field("schema_name"),
+                "table": diagnostic_field("table_name"),
+                "column": diagnostic_field("column_name"),
+                "constraint": diagnostic_field("constraint_name"),
+            }, separators=(",", ":"), ensure_ascii=True), file=sys.stderr)
             self.error(503, "The database is temporarily unavailable.")
 
     def dispatch(self):
@@ -524,8 +838,23 @@ if __name__ == "__main__":
         password = os.environ.get("DISUN_ADMIN_PASSWORD") or getpass.getpass("Account password: ")
         add_admin(sys.argv[2], password)
     elif len(sys.argv) == 2 and sys.argv[1] == "migrate-documents":
-        init()
-        migrate_documents()
+        try:
+            migrate_documents(
+                os.environ.get("DISUN_MIGRATION_DATABASE_URL"),
+                os.environ.get("DISUN_MIGRATION_EXPECTED_ENDPOINT"),
+                os.environ.get("DISUN_MIGRATION_BLOCKED_ENDPOINTS"),
+                os.environ.get("DISUN_MIGRATION_EXPECTED_DATABASE"),
+                schema="public",
+            )
+        except psycopg.Error as exc:
+            print(json.dumps({
+                "event": "document_migration_failed",
+                "exception": type(exc).__name__,
+                "sqlstate": getattr(exc, "sqlstate", None),
+            }, separators=(",", ":"), ensure_ascii=True), file=sys.stderr)
+            raise SystemExit("Document migration failed; see sanitized diagnostic.") from None
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
         print("Document metadata migration completed.")
     elif len(sys.argv) == 1:
         init()

@@ -1,9 +1,9 @@
 import csv
 import io
+import os
 import unittest
 from io import BytesIO
-from contextlib import contextmanager
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import disun_core
 from PIL import Image
@@ -216,29 +216,284 @@ class DocumentValidationTests(unittest.TestCase):
             disun_core.validate_document("truncated.jpg", bytes(jpeg))
 
 
-class MigrationTests(unittest.TestCase):
-    def test_document_migration_is_repeatable_and_additive(self):
-        class FakeDatabase:
-            def __init__(self):
-                self.statements = []
+class MigrationSafetyTests(unittest.TestCase):
+    endpoint = "ep-rehearsal.us-east-1.aws.neon.tech"
+    database_url = (
+        "postgresql://synthetic:synthetic-password@" + endpoint +
+        "/neondb?sslmode=verify-full&channel_binding=require"
+    )
+    blocked = "ep-main.us-east-1.aws.neon.tech,ep-backup.us-east-1.aws.neon.tech"
 
-            def execute(self, statement):
-                self.statements.append(statement)
+    def setUp(self):
+        environment = patch.dict(os.environ, {}, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
 
-        fake = FakeDatabase()
+    def test_migration_requires_explicit_database_url(self):
+        with patch.object(disun_core, "DATABASE_URL", self.database_url):
+            with self.assertRaisesRegex(ValueError, "database URL is required"):
+                disun_core.migrate_documents(None, self.endpoint, self.blocked, "neondb")
 
-        @contextmanager
-        def fake_database():
-            yield fake
+    def test_migration_requires_expected_endpoint(self):
+        with self.assertRaisesRegex(ValueError, "expected Neon endpoint is required"):
+            disun_core.migrate_documents(self.database_url, None, self.blocked, "neondb")
 
-        with patch.object(disun_core, "database", fake_database):
-            disun_core.migrate_documents()
-            disun_core.migrate_documents()
+    def test_rejects_endpoint_mismatch(self):
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            disun_core.validate_neon_database_target(
+                self.database_url,
+                "ep-other.us-east-1.aws.neon.tech",
+                self.blocked,
+            )
 
-        self.assertEqual(len(fake.statements), 10)
-        self.assertTrue(all("IF NOT EXISTS" in statement for statement in fake.statements))
-        self.assertTrue(all(statement.startswith("ALTER TABLE docs ADD COLUMN") or
-                            statement.startswith("CREATE INDEX") for statement in fake.statements))
+    def test_rejects_blocked_endpoint_even_when_pooler_variant_matches(self):
+        blocked = self.blocked + ",ep-rehearsal-pooler.us-east-1.aws.neon.tech"
+        with self.assertRaisesRegex(ValueError, "endpoint is blocked"):
+            disun_core.validate_neon_database_target(self.database_url, self.endpoint, blocked)
+
+    def test_pooled_and_direct_endpoints_are_equivalent(self):
+        pooled_url = (
+            "postgresql://synthetic:synthetic-password@ep-rehearsal-pooler.us-east-1.aws.neon.tech/"
+            "neondb?sslmode=verify-full&channel_binding=require"
+        )
+        self.assertEqual(
+            disun_core.validate_neon_database_target(
+                pooled_url, self.endpoint, self.blocked
+            ),
+            self.endpoint,
+        )
+        self.assertEqual(
+            disun_core.validate_neon_database_target(
+                self.database_url,
+                "ep-rehearsal-pooler.us-east-1.aws.neon.tech",
+                self.blocked,
+            ),
+            self.endpoint,
+        )
+
+    def test_rejects_ambiguous_connection_parameters(self):
+        ambiguous_url = (
+            "postgresql://synthetic:synthetic-password@ep-one.us-east-1.aws.neon.tech,"
+            "ep-two.us-east-1.aws.neon.tech/neondb"
+            "?sslmode=verify-full"
+        )
+        with self.assertRaisesRegex(ValueError, "parameters are ambiguous"):
+            disun_core.validate_neon_database_target(
+                ambiguous_url, self.endpoint, self.blocked
+            )
+
+    def test_rejects_url_user_override(self):
+        with self.assertRaisesRegex(ValueError, "unsupported or ambiguous"):
+            disun_core.validate_neon_database_target(
+                self.database_url + "&user=other", self.endpoint, self.blocked
+            )
+
+    def test_rejects_url_password_override(self):
+        with self.assertRaisesRegex(ValueError, "unsupported or ambiguous"):
+            disun_core.validate_neon_database_target(
+                self.database_url + "&password=other", self.endpoint, self.blocked
+            )
+
+    def test_rejects_unexpected_query_parameter(self):
+        with self.assertRaisesRegex(ValueError, "unsupported or ambiguous"):
+            disun_core.validate_neon_database_target(
+                self.database_url + "&application_name=unexpected",
+                self.endpoint, self.blocked,
+            )
+
+    def test_rejects_connection_target_query_overrides(self):
+        for key, value in (
+            ("host", "ep-other.us-east-1.aws.neon.tech"),
+            ("hostaddr", "127.0.0.1"),
+            ("database", "other"),
+            ("port", "5433"),
+            ("service", "other"),
+            ("servicefile", "other"),
+            ("options", "-c search_path=public"),
+        ):
+            with self.subTest(key=key), self.assertRaisesRegex(
+                    ValueError, "unsupported or ambiguous"):
+                disun_core.validate_neon_database_target(
+                    self.database_url + f"&{key}={value}",
+                    self.endpoint, self.blocked,
+                )
+
+    def test_rejects_duplicate_query_parameter(self):
+        with self.assertRaisesRegex(ValueError, "unsupported or ambiguous"):
+            disun_core.validate_neon_database_target(
+                self.database_url + "&sslmode=verify-full",
+                self.endpoint, self.blocked,
+            )
+
+    def test_rejects_inherited_libpq_overrides(self):
+        for variable in ("PGHOSTADDR", "PGSERVICE", "PGOPTIONS", "PGSSLMODE"):
+            with self.subTest(variable=variable), patch.dict(
+                os.environ, {variable: "override"}, clear=True
+            ), self.assertRaisesRegex(ValueError, "Inherited libpq"):
+                disun_core.validate_neon_database_target(
+                    self.database_url, self.endpoint, self.blocked
+                )
+
+    def test_rejects_insecure_tls_modes(self):
+        for mode in ("require", "prefer", "disable"):
+            url = self.database_url.replace("verify-full", mode)
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "identity verification"):
+                disun_core.validate_neon_database_target(url, self.endpoint, self.blocked)
+
+    def test_accepts_secure_neon_connection_parameters(self):
+        parameters = disun_core.validated_neon_connection_parameters(
+            self.database_url, self.endpoint, self.blocked
+        )
+        self.assertEqual(parameters["host"], self.endpoint)
+        self.assertEqual(parameters["dbname"], "neondb")
+        self.assertEqual(parameters["sslmode"], "verify-full")
+        self.assertEqual(parameters["channel_binding"], "require")
+
+    def test_migration_uses_validated_parameters_for_psycopg_connection(self):
+        parameters = disun_core.validated_neon_connection_parameters(
+            self.database_url, self.endpoint, self.blocked
+        )
+        connection_context = MagicMock()
+        connection = object()
+        connection_context.__enter__.return_value = connection
+        with patch.object(disun_core.psycopg, "connect", return_value=connection_context) as connect:
+            with disun_core._migration_database(parameters) as actual:
+                self.assertIs(actual, connection)
+        connect.assert_called_once_with(
+            **parameters, connect_timeout=8, row_factory=disun_core.dict_row
+        )
+
+    def test_requires_blocked_endpoints(self):
+        with self.assertRaisesRegex(ValueError, "Blocked Neon endpoints"):
+            disun_core.validate_neon_database_target(self.database_url, self.endpoint, "")
+
+    def test_rejects_invalid_migration_schema(self):
+        with self.assertRaisesRegex(ValueError, "schema name is invalid"):
+            disun_core._validate_migration_schema("public;DROP TABLE docs")
+
+    def test_rejects_missing_table_or_insufficient_migration_permissions(self):
+        with self.assertRaisesRegex(ValueError, "target document table is missing"):
+            disun_core._validate_migration_target(None)
+        with self.assertRaisesRegex(ValueError, "lacks required"):
+            disun_core._validate_migration_target({
+                "table_kind": "r", "owns_table": False, "schema_usage": True,
+            })
+
+    def test_missing_metadata_columns_are_reported_for_addition(self):
+        self.assertEqual(
+            disun_core._validate_metadata_columns({}),
+            ["checklist_key", "mime_type", "uploaded_at", "size"],
+        )
+
+    def test_conflicting_metadata_column_type_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "conflicting definition"):
+            disun_core._validate_metadata_columns({
+                "checklist_key": self._column("integer", "int4"),
+            })
+
+    def test_conflicting_metadata_column_nullability_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "conflicting definition"):
+            disun_core._validate_metadata_columns({
+                "size": self._column("bigint", "int8", nullable="NO"),
+            })
+
+    def test_unexpected_metadata_column_default_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "conflicting definition"):
+            disun_core._validate_metadata_columns({
+                "checklist_key": self._column("text", "text", default="'legacy'::text"),
+            })
+
+    def test_metadata_identity_and_generated_columns_are_rejected(self):
+        for overrides in (
+            {"identity": "YES", "identity_generation": "BY DEFAULT"},
+            {"generated": "ALWAYS"},
+        ):
+            with self.subTest(overrides=overrides), self.assertRaisesRegex(
+                    ValueError, "conflicting definition"):
+                disun_core._validate_metadata_columns({
+                    "size": self._column("bigint", "int8", **overrides),
+                })
+
+    def test_base_columns_match_application_schema(self):
+        columns = {
+            "id": self._column(
+                "bigint", "int8", nullable="NO", identity="YES",
+                identity_generation="BY DEFAULT",
+            ),
+            "client": self._column("bigint", "int8", nullable="NO"),
+            "name": self._column("text", "text", nullable="NO"),
+            "data": self._column("bytea", "bytea", nullable="NO"),
+        }
+        disun_core._validate_base_columns(columns)
+        columns["id"]["identity_generation"] = "ALWAYS"
+        with self.assertRaisesRegex(ValueError, "base-column definition"):
+            disun_core._validate_base_columns(columns)
+
+    @staticmethod
+    def _column(data_type, udt_name, nullable="YES", default=None, identity="NO",
+                identity_generation=None, generated="NEVER"):
+        return {
+            "data_type": data_type,
+            "udt_name": udt_name,
+            "is_nullable": nullable,
+            "column_default": default,
+            "is_identity": identity,
+            "identity_generation": identity_generation,
+            "is_generated": generated,
+        }
+
+    def test_valid_existing_index_definition(self):
+        self.assertTrue(disun_core._index_definition_is_expected({
+            "index_kind": "i",
+            "table_name": "docs",
+            "is_valid": True,
+            "is_ready": True,
+            "is_unique": False,
+            "access_method": "btree",
+            "total_attributes": 2,
+            "key_attributes": 2,
+            "has_predicate": False,
+            "has_expressions": False,
+            "indexed_columns": ["client", "checklist_key"],
+            "definition": "CREATE INDEX docs_client_checklist ON public.docs USING btree (client, checklist_key)",
+        }))
+
+    def test_rejects_wrong_index_table_columns_or_validity(self):
+        expected = {
+            "index_kind": "i",
+            "table_name": "docs",
+            "is_valid": True,
+            "is_ready": True,
+            "is_unique": False,
+            "access_method": "btree",
+            "total_attributes": 2,
+            "key_attributes": 2,
+            "has_predicate": False,
+            "has_expressions": False,
+            "indexed_columns": ["client", "checklist_key"],
+            "definition": "CREATE INDEX docs_client_checklist ON public.docs USING btree (client, checklist_key)",
+        }
+        for field, value in (
+            ("table_name", "clients"),
+            ("indexed_columns", ["name"]),
+            ("is_valid", False),
+            ("is_ready", False),
+            ("definition", "CREATE INDEX docs_client_checklist ON public.docs USING btree (client DESC, checklist_key)"),
+        ):
+            with self.subTest(field=field):
+                self.assertFalse(
+                    disun_core._index_definition_is_expected({**expected, field: value})
+                )
+
+    def test_checklist_index_statement_qualifies_only_the_table(self):
+        statement = disun_core._document_checklist_index_statement(
+            "solar_test_example"
+        ).as_string()
+        self.assertEqual(
+            statement,
+            'CREATE INDEX IF NOT EXISTS "docs_client_checklist" '
+            'ON "solar_test_example"."docs" USING btree ("client", "checklist_key")',
+        )
 
 
 if __name__ == "__main__":
