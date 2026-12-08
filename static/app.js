@@ -8,6 +8,7 @@ const state = {
   clients: [], account: null, session: null, page: "home", tab: "overview", more: false,
   otherAdmin: false, menuOpen: false, documents: [], documentsClientId: null,
   documentsLoading: false, documentsRequestId: 0, uploadTarget: null, uploadingDoc: null,
+  pendingUploads: [], uploadQueueCounter: 0, exportingClientId: null,
 };
 const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
 const money = paise => {
@@ -169,10 +170,10 @@ function metrics(clients) {
     ["Payments received", money(summary.paid), "wallet", "Collected to date"],
     ["Outstanding payments", money(summary.outstanding), "clock-3", "Remaining to collect"],
     ["Total expenses", money(summary.spent), "receipt", "Recorded project costs"],
-    ["Profit / loss", money(summary.net), "trending-up",
+    ["Profit / loss", summary.unconfiguredRates ? "-" : money(summary.net), "trending-up",
       summary.unconfiguredRates ? summary.unconfiguredRates + " client DiSun rate(s) not configured" :
         "Customer payments received minus total supplier cost and recorded expenses"],
-    ["Expected final profit", money(summary.expectedFinalProfit), "trending-up",
+    ["Expected final profit", summary.unconfiguredRates ? "-" : money(summary.expectedFinalProfit), "trending-up",
       summary.unconfiguredRates ? summary.unconfiguredRates + " client DiSun rate(s) not configured" :
         "Projected profit after full contract payment, based on currently recorded costs"]
   ];
@@ -182,9 +183,10 @@ function metrics(clients) {
       : label === "Expected final profit"
         ? "Projected profit after full contract payment, based on currently recorded costs."
         : "";
+    const incompleteRates = summary.unconfiguredRates > 0;
     return '<article class="stat ' + (index >= 7 ? "hero" : "") + '"><div class="stat-top"><span>' + esc(label) + '</span><span class="stat-icon">' +
-    icon(glyph) + '</span></div><div class="stat-value' + (index === 7 ? " " + (summary.net > 0 ? "positive" : summary.net < 0 ? "negative" : "neutral-value") :
-      index === 8 ? " " + (summary.expectedFinalProfit > 0 ? "positive" : summary.expectedFinalProfit < 0 ? "negative" : "neutral-value") : "") +
+    icon(glyph) + '</span></div><div class="stat-value' + (index === 7 ? " " + (incompleteRates ? "neutral-value" : summary.net > 0 ? "positive" : summary.net < 0 ? "negative" : "neutral-value") :
+      index === 8 ? " " + (incompleteRates ? "neutral-value" : summary.expectedFinalProfit > 0 ? "positive" : summary.expectedFinalProfit < 0 ? "negative" : "neutral-value") : "") +
     '" title="' + esc(tooltip) + '">' + esc(value) + '</div><div class="stat-note">' + esc(note) + '</div></article>';
   }).join("") + '</section>';
 }
@@ -268,7 +270,6 @@ function detailPairs(pairs, className = "") {
     '>' + esc(key) + '</dt><dd' +
     (options.tone ? ' class="' + options.tone + '"' : "") + '>' +
     (options.html ? value : esc(value || "—")) +
-    (options.note ? '<small class="financial-status">' + esc(options.note) + '</small>' : "") +
     '</dd></div>').join("") + '</dl>';
 }
 
@@ -325,9 +326,26 @@ function documentList() {
       '…</span><progress max="' + state.uploadingDoc.fileCount + '" value="' +
       state.uploadingDoc.completed + '" aria-label="Upload progress"></progress></div>'
     : "";
+  const retryQueues = state.pendingUploads.filter(queue =>
+    queue.clientId === client.id && !queue.running &&
+    queue.files.some(file => file.status !== "success")
+  ).map(queue => {
+    const remaining = queue.files.filter(file => file.status !== "success");
+    const uploaded = queue.files.length - remaining.length;
+    return '<div class="upload-retry" role="group" aria-label="Retry document uploads">' +
+      '<p role="status">' + uploaded + ' uploaded; ' + remaining.length + ' need attention.</p>' +
+      '<ul>' + remaining.map(file =>
+        '<li><span>' + esc(file.file.name) + '</span><small>' +
+        (file.status === "failed" ? "Failed: " + esc(file.error) : "Pending — not attempted") +
+        '</small></li>'
+      ).join("") + '</ul><div class="upload-retry-actions">' +
+      '<button type="button" class="btn" data-act="retry-upload" data-upload-queue="' + queue.id + '"' +
+      (state.uploadingDoc ? ' disabled aria-disabled="true"' : "") +
+      '>Retry failed and pending files</button>' +
+      '<button type="button" class="btn" data-act="dismiss-upload" data-upload-queue="' + queue.id + '"' +
+      (state.uploadingDoc ? ' disabled aria-disabled="true"' : "") + '>Dismiss</button></div></div>';
+  }).join("");
   const checklistKeys = new Set(state.session.documents.flatMap(([, names]) => names));
-  const archivedDocuments = state.session.archivedDocuments || [];
-  const archivedKeys = new Set(archivedDocuments.flatMap(([, names]) => names));
   const rows = names => names.map(name => {
     const attachments = docs.filter(doc => doc.checklist_key === name);
     const label = documentLabel(name);
@@ -345,53 +363,57 @@ function documentList() {
   const groups = state.session.documents.map(([heading, names]) =>
     '<section class="document-group"><h3>' + esc(documentLabel(heading)) + '</h3><ul class="document-checklist">' +
       rows(names) + '</ul></section>').join("");
-  const historical = archivedDocuments.map(([heading, names]) => {
-    const items = names.map(name => {
-      const attachments = docs.filter(doc => doc.checklist_key === name);
-      return attachments.length
-        ? '<div class="historical-document"><h4>' + esc(documentLabel(name)) +
-          '</h4><ul class="checklist-attachments">' + attachments.map(attachmentRow).join("") + '</ul></div>'
-        : "";
-    }).join("");
-    return items
-      ? '<div class="historical-attachments"><h3>' + esc(heading) + '</h3>' + items + '</div>'
-      : "";
-  }).join("");
-  const unlinked = docs.filter(doc => !checklistKeys.has(doc.checklist_key) && !archivedKeys.has(doc.checklist_key));
-  const legacy = unlinked.length
-    ? '<div class="legacy-attachments"><p class="note">Legacy attachments not linked to a checklist item</p>' +
-      '<ul class="checklist-attachments">' + unlinked.map(attachmentRow).join("") + '</ul></div>'
+  const legacyGroups = new Map();
+  for (const doc of docs) {
+    if (checklistKeys.has(doc.checklist_key)) continue;
+    const key = doc.checklist_key || "";
+    if (!legacyGroups.has(key)) legacyGroups.set(key, []);
+    legacyGroups.get(key).push(doc);
+  }
+  const legacy = legacyGroups.size
+    ? '<div class="legacy-attachments"><h3>Historical attachments</h3>' +
+      '<p class="note">Attachments from inactive or unclassified checklist items remain available here.</p>' +
+      [...legacyGroups].map(([key, attachments]) =>
+        '<div class="historical-document"><h4>' +
+        esc(key ? documentLabel(key) : "Unclassified legacy attachment") +
+        '</h4><ul class="checklist-attachments">' + attachments.map(attachmentRow).join("") +
+        '</ul></div>').join("") + '</div>'
     : "";
-  return '<section class="panel"><div class="panel-head"><h2>Documents</h2></div>' + uploading +
-    '<div class="document-groups">' + groups + historical + legacy + '</div></section>';
+  return '<section class="panel"><div class="panel-head"><h2>Documents</h2></div>' + uploading + retryQueues +
+    '<div class="document-groups">' + groups + legacy + '</div></section>';
 }
 
 function documentLabel(key) {
   const labels = {
-    "KSEB Submition": "KSEB Submission",
+    "Aadhaar card": "Adhar Card",
+    "PAN card": "Pan Card",
+    "Latest electricity bill": "KSEB Bill",
+    "Geo Location": "Geotag Photo",
+    "Signed agreement": "Agreement",
     "Anexure 1": "Annexure 1",
     "Anexure 2": "Annexure 2",
     "Anexure 3": "Annexure 3",
     "Panels Sl.No": "Panel Serial Numbers",
     "Inverter Spec": "Inverter Specifications",
-    photo_solar_panels: "Solar Panels",
+    "Completion Certificate": "Completion",
+    "Plant Photos": "Plant",
+    photo_solar_panels: "Panels",
     photo_inverter: "Inverter",
     photo_meter_mcb_dbs: "Meter & MCB DBs",
     photo_earthing: "Earthing",
-    photo_lightning_protection: "Lightning Protection",
+    photo_lightning_protection: "Lightning arrester",
   };
   return labels[key] || key;
 }
 
 function attachmentRow(doc) {
-  return '<li class="checklist-attachment"><div class="attachment-name"><span>' + esc(doc.name) +
-    '</span><small>' + formatFileSize(doc.size) + '</small></div><div class="attachment-actions">' +
-    '<button type="button" class="iconbtn" data-act="view-attachment" data-id="' + doc.id +
-    '" aria-label="View ' + esc(doc.name) + '" title="View attachment">' + icon("eye") + '</button>' +
-    '<button type="button" class="iconbtn" data-act="download-attachment" data-id="' + doc.id +
-    '" aria-label="Download ' + esc(doc.name) + '" title="Download attachment">' + icon("download") + '</button>' +
-    '<button type="button" class="iconbtn document-delete" data-act="delete-attachment" data-id="' + doc.id +
-    '" aria-label="Delete ' + esc(doc.name) + '" title="Delete attachment">' + icon("trash-2") + '</button></div></li>';
+  return '<li class="checklist-attachment"><div class="attachment-name"><a class="attachment-open" href="' +
+    esc(attachmentUrl(doc.id)) + '" target="_blank" rel="noopener" aria-label="Open ' + esc(doc.name) + '">' +
+    esc(doc.name) + '</a><small>' + formatFileSize(doc.size) + '</small></div><div class="attachment-actions">' +
+    '<button type="button" class="attachment-action" data-act="download-attachment" data-id="' + doc.id +
+    '" aria-label="Download ' + esc(doc.name) + '">' + icon("download") + '<span>Download</span></button>' +
+    '<button type="button" class="attachment-action document-delete" data-act="delete-attachment" data-id="' + doc.id +
+    '" aria-label="Delete ' + esc(doc.name) + '">' + icon("trash-2") + '<span>Delete</span></button></div></li>';
 }
 
 function formatFileSize(size) {
@@ -420,7 +442,7 @@ function openAttachment(doc, download = false) {
   }
 }
 
-const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = window.SolarImageCompression.maxBytes;
 const allowedDocumentName = /\.(pdf|jpe?g|png|webp)$/i;
 
 function showUploadOptions(checklistKey) {
@@ -436,64 +458,6 @@ function showUploadOptions(checklistKey) {
   host.setAttribute("aria-labelledby", "upload-title");
   host.showModal();
   repaint();
-}
-
-async function loadImage(file) {
-  if ("createImageBitmap" in window) {
-    try {
-      return await createImageBitmap(file);
-    } catch (error) {
-      if (error.name !== "InvalidStateError" && error.name !== "NotSupportedError") throw error;
-    }
-  }
-  const url = URL.createObjectURL(file);
-  try {
-    const image = await new Promise((resolve, reject) => {
-      const element = new Image();
-      element.onload = () => resolve(element);
-      element.onerror = () => reject(new Error("Could not read the camera image."));
-      element.src = url;
-    });
-    image.close = () => URL.revokeObjectURL(url);
-    return image;
-  } catch (error) {
-    URL.revokeObjectURL(url);
-    throw error;
-  }
-}
-
-function canvasBlob(canvas, quality) {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("Could not compress the camera image.")),
-      "image/jpeg", quality);
-  });
-}
-
-async function compressCameraImage(file) {
-  const image = await loadImage(file);
-  try {
-    let maxDimension = 3000;
-    while (maxDimension >= 1500) {
-      const scale = Math.min(1, maxDimension / Math.max(image.width, image.height));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(image.width * scale));
-      canvas.height = Math.max(1, Math.round(image.height * scale));
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error("Image compression is unavailable in this browser.");
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      for (const quality of [0.9, 0.84, 0.78, 0.72]) {
-        const blob = await canvasBlob(canvas, quality);
-        if (blob.size <= MAX_UPLOAD_BYTES) {
-          const baseName = file.name.replace(/\.[^.]+$/, "") || "camera-document";
-          return new File([blob], baseName + ".jpg", { type: "image/jpeg" });
-        }
-      }
-      maxDimension = Math.floor(maxDimension * 0.85);
-    }
-  } finally {
-    image.close?.();
-  }
-  throw new Error("This camera image is too large to compress clearly under the 3 MiB upload limit.");
 }
 
 async function fileBase64(file) {
@@ -516,7 +480,7 @@ async function prepareCameraImage(file) {
   const heic = /\.(heic|heif)$/i.test(file.name) || format.includes("heic") || format.includes("heif");
   if (!heic && (format.startsWith("image/") || allowedDocumentName.test(file.name))) return file;
   try {
-    return await compressCameraImage(file);
+    return await window.SolarImageCompression.compress(file);
   } catch (error) {
     if (heic) {
       throw new Error("This browser cannot decode HEIC/HEIF. Select a JPEG, PNG or WebP image instead.");
@@ -525,71 +489,162 @@ async function prepareCameraImage(file) {
   }
 }
 
+async function uploadSelectedFile(queue, item) {
+  let upload = item.file;
+  if (queue.isCamera) upload = await prepareCameraImage(upload);
+  else if (!allowedDocumentName.test(upload.name)) {
+    throw new Error("Choose a PDF, JPEG, PNG, or WebP file.");
+  } else if (upload.size > MAX_UPLOAD_BYTES && !/\.pdf$/i.test(upload.name)) {
+    upload = await window.SolarImageCompression.compress(upload);
+  }
+  if (!allowedDocumentName.test(upload.name)) {
+    throw new Error("Choose a PDF, JPEG, PNG, or WebP file.");
+  }
+  if (!upload.size) throw new Error("The selected file is empty.");
+  if (upload.size > MAX_UPLOAD_BYTES) {
+    if (/\.pdf$/i.test(upload.name)) throw new Error("This PDF exceeds the 3 MiB upload limit. PDFs are not compressed.");
+    if (queue.isCamera) upload = await window.SolarImageCompression.compress(upload);
+    if (upload.size > MAX_UPLOAD_BYTES) {
+      throw new Error("This image is too large to compress clearly under the 3 MiB upload limit.");
+    }
+  }
+  const client = state.clients.find(currentClient => currentClient.id === queue.clientId);
+  if (!client) throw new Error("The client record is no longer available.");
+  const result = await api("/clients/" + queue.clientId + "/documents", "POST", {
+    name: upload.name,
+    checklist_key: queue.checklistKey,
+    rev: client.rev,
+    data: await fileBase64(upload),
+  });
+  storeClient(result.client);
+  if (state.documentsClientId === queue.clientId) state.documents = [result.document, ...state.documents];
+}
+
+async function runUploadQueue(queue) {
+  if (!queue || queue.running || state.uploadingDoc) return;
+  queue.running = true;
+  state.uploadTarget = null;
+  let result;
+  try {
+    state.uploadingDoc = {
+      clientId: queue.clientId, checklistKey: queue.checklistKey,
+      fileIndex: 0, fileCount: queue.files.length, completed: 0,
+    };
+    result = await window.SolarUploadQueue.run(
+      queue,
+      async item => {
+        try {
+          await uploadSelectedFile(queue, item);
+        } catch (error) {
+          if (error.status === 409) {
+            try {
+              await refreshClient(queue.clientId);
+              if (state.documentsClientId === queue.clientId) {
+                state.documents = await api("/clients/" + queue.clientId + "/documents");
+              }
+            } catch (refreshError) {
+              error.message = "Upload conflict; the latest client could not be reloaded: " + refreshError.message;
+              error.stopQueue = true;
+            }
+          }
+          throw error;
+        }
+      },
+      (item, index) => {
+        state.uploadingDoc.fileIndex = index + 1;
+        state.uploadingDoc.completed = queue.files.filter(file => file.status === "success").length;
+        render();
+      },
+    );
+    if (queue.files.every(file => file.status === "success")) {
+      state.pendingUploads = state.pendingUploads.filter(pending => pending !== queue);
+      notify(result.uploaded === 1
+        ? "Document uploaded and marked as collected."
+        : result.uploaded + " documents uploaded and marked as collected.");
+    } else {
+      notify(result.uploaded
+        ? result.uploaded + " uploaded; failed and pending files are available to retry."
+        : "Some files failed. Retry only failed and pending files.");
+    }
+  } finally {
+    queue.running = false;
+    state.uploadingDoc = null;
+    if (state.page === "detail" && state.id === queue.clientId && state.tab === "documents") render();
+  }
+}
+
 async function uploadDocument(files, isCamera) {
   const selected = Array.from(files || []);
   if (!selected.length || !state.uploadTarget || state.uploadingDoc) return;
-  const target = state.uploadTarget;
   const host = document.querySelector("#upload-options");
-  if (host.open) host.close();
-  let completed = 0;
-  let failedFile;
+  if (host?.open) host.close();
+  const queue = {
+    id: ++state.uploadQueueCounter,
+    ...state.uploadTarget,
+    isCamera,
+    files: selected.map(file => ({ file, status: "pending", error: "" })),
+    running: false,
+  };
+  state.pendingUploads.push(queue);
+  state.uploadTarget = null;
+  await runUploadQueue(queue);
+}
+
+async function exportClientXlsx(clientId) {
+  if (state.exportingClientId !== null) return;
+  state.exportingClientId = clientId;
+  render();
   try {
-    for (let index = 0; index < selected.length; index += 1) {
-      const file = selected[index];
-      failedFile = file.name;
-      state.uploadingDoc = {
-        ...target, fileIndex: index + 1, fileCount: selected.length, completed,
-      };
+    const response = await fetch("/api/clients/" + encodeURIComponent(clientId) + "/export", {
+      headers: { Accept: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+    });
+    if (response.status === 401) {
+      state.account = null;
+      state.clients = [];
+      if (dialog.open) dialog.close();
       render();
-      let upload = file;
-      if (isCamera) upload = await prepareCameraImage(upload);
-      if (!allowedDocumentName.test(upload.name)) {
-        throw new Error("Choose a PDF, JPEG, PNG, or WebP file.");
-      }
-      if (!upload.size) throw new Error("The selected file is empty.");
-      if (upload.size > MAX_UPLOAD_BYTES) {
-        if (isCamera && upload.type.startsWith("image/")) upload = await compressCameraImage(upload);
-        else if (/\.pdf$/i.test(upload.name)) throw new Error("This PDF exceeds the 3 MiB upload limit. PDFs are not compressed.");
-        else throw new Error("This file exceeds the 3 MiB upload limit.");
-      }
-      const client = state.clients.find(item => item.id === target.clientId);
-      if (!client) throw new Error("The client record is no longer available.");
-      const result = await api("/clients/" + target.clientId + "/documents", "POST", {
-        name: upload.name,
-        checklist_key: target.checklistKey,
-        rev: client.rev,
-        data: await fileBase64(upload),
-      });
-      storeClient(result.client);
-      if (state.documentsClientId === target.clientId) state.documents = [result.document, ...state.documents];
-      completed += 1;
-      failedFile = null;
-      state.uploadingDoc.completed = completed;
-      render();
+      throw new Error("Sign in to continue.");
     }
-    notify(completed === 1
-      ? "Document uploaded and marked as collected."
-      : completed + " documents uploaded and marked as collected.");
-  } catch (error) {
-    if (error.status === 409) {
+    if (!response.ok) {
+      let message = "Export failed (HTTP " + response.status + ").";
       try {
-        await refreshClient(target.clientId);
-        if (state.documentsClientId === target.clientId) {
-          state.documents = await api("/clients/" + target.clientId + "/documents");
-        }
-        const partial = completed ? "Uploaded " + completed + " of " + selected.length + " files. " : "";
-        notify(partial + "This client changed in another session. The latest data was loaded; try the upload again.");
-      } catch (refreshError) {
-        notify("Upload conflict; the latest client could not be reloaded: " + refreshError.message);
+        const data = await response.json();
+        if (data.error) message = data.error;
+      } catch (_) {
+        // Keep the sanitized status message when an error response is not JSON.
       }
-    } else {
-      const partial = completed ? "Uploaded " + completed + " of " + selected.length + " files. " : "";
-      notify(partial + (failedFile ? failedFile + ": " : "") + error.message);
+      throw new Error(message);
     }
+    if (!(response.headers.get("Content-Type") || "").includes(
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )) {
+      throw new Error("The server returned an invalid client export.");
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get("Content-Disposition") || "";
+    const encodedFilename = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+    let filename = "client-export.xlsx";
+    if (encodedFilename) {
+      try {
+        filename = decodeURIComponent(encodedFilename[1]);
+      } catch (_) {
+        filename = "client-export.xlsx";
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notify("Client workbook downloaded.");
+  } catch (error) {
+    notify(error.message || "Client workbook export failed.");
   } finally {
-    state.uploadingDoc = null;
-    state.uploadTarget = null;
-    if (state.page === "detail" && state.id === target.clientId && state.tab === "documents") render();
+    state.exportingClientId = null;
+    if (state.page === "detail" && state.id === clientId) render();
   }
 }
 function detailView() {
@@ -599,12 +654,18 @@ function detailView() {
   const progressIndex = stageColorIndex(client.stage);
   const paused = !Number.isInteger(progressIndex) || progressIndex < 0 || progressIndex >= stageColors.length;
   const progress = paused ? 0 : Math.round(progressIndex / (state.session.stages.length - 1) * 100);
+  const exporting = state.exportingClientId === client.id;
+  const exportButton = '<button type="button" class="btn client-export" data-act="export-client" aria-label="Export client workbook"' +
+    (exporting ? ' disabled aria-busy="true"' : "") + '>' + icon("download") +
+    (exporting ? "Exporting…" : "Export") + '</button>';
   let content;
   if (state.tab === "overview") {
-    const netTone = amounts.net > 0 ? "positive" : amounts.net < 0 ? "negative" : "neutral-value";
-    const expectedTone = amounts.expectedFinalProfit > 0 ? "positive" :
-      amounts.expectedFinalProfit < 0 ? "negative" : "neutral-value";
-    const incomplete = client.disunRateConfigured ? "" : "Incomplete: DiSun Rate not configured";
+    const rateConfigured = client.disunRateConfigured === true;
+    const netTone = !rateConfigured ? "neutral-value" :
+      amounts.net > 0 ? "positive" : amounts.net < 0 ? "negative" : "neutral-value";
+    const expectedTone = !rateConfigured ? "neutral-value" :
+      amounts.expectedFinalProfit > 0 ? "positive" :
+        amounts.expectedFinalProfit < 0 ? "negative" : "neutral-value";
     content = '<div class="detail-grid">' +
       section("Information", detailPairs([
         ["Place", client.place], ["Consumer number", client.consumer],
@@ -612,24 +673,22 @@ function detailView() {
         ["Address", client.address], ["Local body", client.localBody],
         ["Building No.", client.buildingNo], ["Ward No.", client.wardNo],
         ["Plant capacity (kW)", (client.capacity / 1000) + " kW", { wide: true }],
-        ["Panel specifications", client.panel], ["Inverter specifications", client.inverter],
+        ["Panel", client.panel], ["Inverter", client.inverter],
         ["Notes", client.notes, { wide: true }],
       ], "client-information")) +
       section("Financial overview", detailPairs([
         ["Contract value", money(client.contract)], ["Payment mode", client.mode],
         ["Received", money(amounts.paid)], ["Outstanding", money(amounts.outstanding)],
         ["Expenses", money(amounts.spent)],
-        ["Profit / loss", money(amounts.net), {
+        ["Profit / loss", rateConfigured ? money(amounts.net) : "-", {
           tone: netTone,
           title: "Customer payments received minus total supplier cost and recorded expenses.",
-          note: incomplete,
         }],
-        ["Expected final profit", money(amounts.expectedFinalProfit), {
+        ["Expected final profit", rateConfigured ? money(amounts.expectedFinalProfit) : "-", {
           tone: expectedTone,
           wide: true,
           className: "expected-profit",
           title: "Projected profit after full contract payment, based on currently recorded costs.",
-          note: incomplete,
         }],
       ])) + '</div>';
   } else if (state.tab === "documents") {
@@ -641,8 +700,10 @@ function detailView() {
   }
   return '<a class="detail-link" href="#' + state.origin + '">' + icon("arrow-left") + (state.origin === "archive" ? "Back to archive" : "Back to client directory") +
     '</a><div class="heading"><div><h1>' + esc(client.name) + '</h1><p class="sub">' + esc(client.place) + ' · ' + (client.capacity / 1000) +
-    ' kW' + (client.archived ? ' · Archived' : '') + '</p></div><div class="heading-actions">' + button("toggle-archive", client.archived ? "Restore client" : "Archive client", "archive") +
-    button("edit-client", "Edit client", "pencil", "primary") + '</div></div><section class="panel detail-summary"><div class="progress-label">' +
+    ' kW' + (client.archived ? ' · Archived' : '') + '</p></div><div class="heading-actions detail-heading-actions">' +
+    button("toggle-archive", client.archived ? "Restore client" : "Archive client", "archive") +
+    '<div class="client-action-pair">' + exportButton +
+    button("edit-client", "Edit Client", "pencil", "primary") + '</div></div><section class="panel detail-summary"><div class="progress-label">' +
     '<div class="progress-title"><span>Project progress</span>' + stageBadge(client.stage) + '</div><span>' +
     (paused ? esc(client.stage) : progress + "%") + '</span></div>' + (paused ? "" :
     '<div class="progress-indicator progress-stage-' + progressIndex + ' stage-color-' + progressIndex +
@@ -974,12 +1035,22 @@ document.addEventListener("click", async event => {
     } else if (action === "theme") switchTheme();
     else if (action === "upload-options") {
       if (!state.uploadingDoc) showUploadOptions(control.dataset.document);
+    } else if (action === "retry-upload") {
+      const queue = state.pendingUploads.find(item => String(item.id) === control.dataset.uploadQueue);
+      if (queue && !state.uploadingDoc) await runUploadQueue(queue);
+    } else if (action === "dismiss-upload") {
+      if (!state.uploadingDoc) {
+        state.pendingUploads = state.pendingUploads.filter(item => String(item.id) !== control.dataset.uploadQueue);
+        render();
+      }
+    } else if (action === "export-client") {
+      if (client) await exportClientXlsx(client.id);
     } else if (action === "choose-upload") document.querySelector("#upload-file-picker").click();
     else if (action === "choose-camera") document.querySelector("#camera-file-picker").click();
     else if (action === "close-upload-options") document.querySelector("#upload-options").close();
-    else if (action === "view-attachment" || action === "download-attachment") {
+    else if (action === "download-attachment") {
       const attachment = state.documents.find(doc => String(doc.id) === control.dataset.id);
-      if (attachment) openAttachment(attachment, action === "download-attachment");
+      if (attachment) openAttachment(attachment, true);
     } else if (action === "delete-attachment") {
       const attachment = state.documents.find(doc => String(doc.id) === control.dataset.id);
       if (attachment) confirmChange("Delete attachment", "Permanently delete " + attachment.name + "? The document checklist status will not change.",

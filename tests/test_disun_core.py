@@ -1,11 +1,16 @@
 import csv
 import io
+import json
 import os
 import unittest
+from datetime import date
 from io import BytesIO
+from contextlib import contextmanager
+from email.message import Message
 from unittest.mock import MagicMock, patch
 
 import disun_core
+from openpyxl import load_workbook
 from PIL import Image
 from pypdf import PdfWriter
 
@@ -160,23 +165,50 @@ class ClientCompatibilityTests(unittest.TestCase):
         self.assertEqual(normalized["buildingNo"], "A/009")
         self.assertEqual(normalized["wardNo"], "007")
 
-    def test_retired_mnre_checklist_states_are_preserved(self):
-        normalized = disun_core.clean(client_data(collectedDocuments=["Aadhaar card", "Photo"]))
-        self.assertEqual(normalized["collectedDocuments"], ["Aadhaar card", "Photo"])
-        self.assertNotIn("Aadhaar card", disun_core.DOCUMENTS)
-        self.assertNotIn("MNRE Registration", [heading for heading, _ in disun_core.DOCUMENT_SECTIONS])
+    def test_active_checklist_has_exact_sections_items_and_order(self):
+        expected = [
+            ("Basic Documents", [
+                "Aadhaar card", "PAN card", "Latest electricity bill",
+                "Land Tax", "Geo Location", "Bank Passbook",
+            ]),
+            ("Bank Documents", ["Proposal", "Signed agreement", "Vender Papers", "Plant Completed"]),
+            ("KSEB Submission", ["Anexure 1", "Anexure 2", "Anexure 3", "Completion Certificate"]),
+            ("Photos", [
+                "Plant Photos", "photo_solar_panels", "photo_inverter", "photo_earthing",
+                "photo_lightning_protection", "photo_meter_mcb_dbs",
+            ]),
+        ]
+        self.assertEqual(disun_core.DOCUMENT_SECTIONS, expected)
+        self.assertEqual(len(disun_core.DOCUMENTS), 20)
+        self.assertEqual(disun_core.DOCUMENTS, [
+            key for _, section in expected for key in section
+        ])
+        self.assertEqual(len(set(disun_core.DOCUMENTS)), 20)
 
-    def test_photo_checklist_keys_are_active_in_requested_order(self):
-        self.assertEqual(disun_core.DOCUMENT_SECTIONS[-1], (
-            "Photos",
-            [
-                "photo_solar_panels",
-                "photo_inverter",
-                "photo_meter_mcb_dbs",
-                "photo_earthing",
-                "photo_lightning_protection",
-            ],
-        ))
+    def test_existing_inactive_checklist_states_are_preserved_on_update(self):
+        historical = [
+            "Property/ownership proof", "Bank details", "Photo",
+            "Panels Sl.No", "Inverter Spec", "Loan Completion",
+        ]
+        existing = client_data(collectedDocuments=historical)
+        normalized = disun_core.clean(client_data(collectedDocuments=[]), existing=existing)
+        self.assertEqual(normalized["collectedDocuments"], historical)
+        self.assertTrue(set(historical).isdisjoint(disun_core.DOCUMENTS))
+
+    def test_new_inactive_checklist_states_are_rejected(self):
+        historical = disun_core.HISTORICAL_DOCUMENTS[0]
+        with self.assertRaisesRegex(ValueError, "Invalid document checklist"):
+            disun_core.clean(client_data(collectedDocuments=[historical]))
+        with self.assertRaisesRegex(ValueError, "Invalid document checklist"):
+            disun_core.clean(
+                client_data(collectedDocuments=[historical]),
+                existing=client_data(collectedDocuments=[]),
+            )
+
+    def test_existing_inactive_states_cannot_be_removed_or_readded_by_new_requests(self):
+        existing = client_data(collectedDocuments=["Panels Sl.No"])
+        updated = disun_core.clean(client_data(collectedDocuments=[]), existing=existing)
+        self.assertIn("Panels Sl.No", updated["collectedDocuments"])
 
     def test_explicit_zero_rate_is_distinct_from_an_unconfigured_rate(self):
         normalized = disun_core.clean(client_data(disunRate=0, disunRateConfigured=True))
@@ -201,6 +233,297 @@ class ClientCompatibilityTests(unittest.TestCase):
         entry = {"label": "Payment", "amount": disun_core.MAX_MONEY, "date": "2026-01-01"}
         with self.assertRaisesRegex(ValueError, "total payments"):
             disun_core.clean(client_data(payments=[entry, entry]))
+
+
+class ExportResult:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def __iter__(self):
+        return iter(self.rows)
+
+
+class ExportDatabase:
+    def __init__(self, row, inventory=None):
+        self.row = row
+        self.inventory = inventory or []
+        self.queries = []
+
+    def execute(self, statement, params=None):
+        query = str(statement)
+        self.queries.append((query, params))
+        if query.startswith("SELECT * FROM clients WHERE id="):
+            return ExportResult([self.row] if self.row and params == (self.row["id"],) else [])
+        if query.startswith("SELECT checklist_key,count(*) AS count,array_agg(name"):
+            expected_params = (self.row["id"], disun_core.DOCUMENTS) if self.row else None
+            return ExportResult(self.inventory if params == expected_params else [])
+        raise AssertionError("Unexpected export query.")
+
+
+class ExportHandlerHarness(disun_core.Handler):
+    def __init__(self, path, authenticated=True):
+        self.command = "GET"
+        self.path = path
+        self.headers = Message()
+        self.rfile = BytesIO()
+        self.wfile = BytesIO()
+        self.status = None
+        self.response_headers = {}
+        self.authenticated = authenticated
+
+    def session(self):
+        return ("synthetic-admin", b"synthetic-token") if self.authenticated else (None, None)
+
+    def send_response(self, status, message=None):
+        self.status = status
+
+    def send_header(self, key, value):
+        self.response_headers[key] = value
+
+    def end_headers(self):
+        pass
+
+
+class ClientExportTests(unittest.TestCase):
+    def setUp(self):
+        self.record = client_data(
+            name="=Solar, മലയാളം",
+            place="Kochi",
+            consumer="000078",
+            phone="+91 99999 00000",
+            email="client@example.test",
+            address="Line 1, Building 2",
+            localBody="മുനിസിപ്പാലിറ്റി",
+            buildingNo="A/009",
+            wardNo="007",
+            capacity=8200,
+            panel="Panel specification",
+            inverter="Inverter specification",
+            notes='First line,\nsecond "quoted" line',
+            stage="Installed",
+            mode="Bank Transfer",
+            contract=18000000,
+            disunRate=12000000,
+            disunRateConfigured=True,
+            paidToDisun=8000000,
+            collectedDocuments=["Aadhaar card", "photo_meter_mcb_dbs"],
+            payments=[{
+                "amount": 15000000, "label": "Payment", "date": "2026-01-01",
+                "paymentMode": "UPI", "notes": "First receipt",
+            }],
+            expenses=[{
+                "amount": 1000000, "label": "Travel", "date": "2026-01-02", "notes": "Site visit",
+            }],
+        )
+        self.record.update({
+            "id": 42,
+            "rev": 3,
+            "created": "2026-01-01",
+            "updated": "2026-01-02T10:00:00",
+        })
+        self.row = {
+            "id": self.record["id"],
+            "rev": self.record["rev"],
+            "created": self.record["created"],
+            "updated": self.record["updated"],
+            "body": json.dumps({key: value for key, value in self.record.items()
+                                if key not in {"id", "rev", "created", "updated"}}),
+        }
+
+    def test_xlsx_contains_required_sheets_data_and_injection_safe_text(self):
+        inventory = {
+            key: {"count": 1, "filenames": [f"{key}.pdf"]}
+            for key in disun_core.DOCUMENTS
+        }
+        workbook = load_workbook(
+            BytesIO(disun_core.client_export_xlsx(self.record, inventory)), data_only=False
+        )
+        self.assertEqual(workbook.sheetnames, ["Information", "Financials", "Documents", "Transactions"])
+
+        information = workbook["Information"]
+        info_values = {
+            information.cell(row, 1).value: information.cell(row, 2)
+            for row in range(3, information.max_row + 1)
+        }
+        self.assertEqual(len(info_values), 14)
+        self.assertEqual(info_values["Client name"].value, "=Solar, മലയാളം")
+        self.assertEqual(info_values["Client name"].data_type, "s")
+        self.assertEqual(info_values["Consumer number"].value, "000078")
+        self.assertEqual(info_values["Consumer number"].number_format, "@")
+        self.assertEqual(info_values["Local body"].value, "മുനിസിപ്പാലിറ്റി")
+        self.assertEqual(info_values["Building No."].value, "A/009")
+        self.assertEqual(info_values["Ward No."].value, "007")
+        self.assertEqual(info_values["Plant capacity (kW)"].value, 8.2)
+        self.assertEqual(info_values["Panel"].value, "Panel specification")
+        self.assertEqual(info_values["Inverter"].value, "Inverter specification")
+        self.assertEqual(info_values["Notes"].value, 'First line,\nsecond "quoted" line')
+        self.assertEqual(information.freeze_panes, "A3")
+        self.assertEqual(information.auto_filter.ref, "A2:B16")
+
+        financials = workbook["Financials"]
+        financial_values = {
+            financials.cell(row, 1).value: financials.cell(row, 2)
+            for row in range(3, financials.max_row + 1)
+        }
+        self.assertEqual(len(financial_values), 11)
+        self.assertEqual(financial_values["Contract value"].value, 180000)
+        self.assertEqual(financial_values["Received amount"].value, 150000)
+        self.assertEqual(financial_values["Outstanding amount"].value, 30000)
+        self.assertEqual(financial_values["Expenses"].value, 10000)
+        self.assertEqual(financial_values["Profit / loss"].value, 20000)
+        self.assertEqual(financial_values["Expected final profit"].value, 50000)
+        self.assertEqual(financial_values["Payment status"].value, "Partially Paid")
+        self.assertEqual(financial_values["Contract value"].number_format, financial_values["Expenses"].number_format)
+        self.assertEqual(financial_values["Profit / loss"].font.color.rgb, "00138B4B")
+
+        documents = workbook["Documents"]
+        self.assertEqual(
+            [documents.cell(2, column).value for column in range(1, 6)],
+            ["Section", "Document name", "Completion status", "Attachment count", "Attachment filenames"],
+        )
+        self.assertEqual(documents.max_row - 2, 20)
+        self.assertEqual(
+            [(documents.cell(row, 1).value, documents.cell(row, 2).value)
+             for row in (3, 9, 13, 17, 22)],
+            [
+                ("Basic Documents", "Adhar Card"),
+                ("Bank Documents", "Proposal"),
+                ("KSEB Submission", "Annexure 1"),
+                ("Photos", "Plant"),
+                ("Photos", "Meter & MCB DBs"),
+            ],
+        )
+        self.assertEqual(
+            [
+                (documents.cell(row, 1).value, documents.cell(row, 2).value)
+                for row in range(3, 23)
+            ],
+            [
+                (section, disun_core.DOCUMENT_LABELS.get(key, key))
+                for section, keys in disun_core.DOCUMENT_SECTIONS
+                for key in keys
+            ],
+        )
+        self.assertEqual(documents["C3"].value, "Complete")
+        self.assertEqual(documents["C3"].fill.fgColor.rgb, "00E2F5EA")
+        self.assertEqual(documents["C4"].value, "Pending")
+        self.assertEqual(documents["C4"].fill.fgColor.rgb, "00FFF1D9")
+        self.assertEqual(documents["D3"].value, 1)
+        self.assertEqual(documents["E3"].value, "Aadhaar card.pdf")
+        self.assertEqual(documents["E3"].data_type, "s")
+
+        transactions = workbook["Transactions"]
+        self.assertEqual(transactions.max_row, 4)
+        self.assertEqual(transactions["B3"].value, "Payment receipt")
+        self.assertEqual(transactions["C3"].value, "Payment")
+        self.assertEqual(transactions["D3"].value, 150000)
+        self.assertEqual(transactions["E3"].value, "UPI")
+        self.assertEqual(transactions["F3"].value, "First receipt")
+        self.assertEqual(transactions["B4"].value, "Expense")
+        self.assertEqual(transactions["C4"].value, "Travel")
+        self.assertEqual(transactions["D4"].value, 10000)
+        self.assertEqual(transactions["F4"].value, "Site visit")
+        self.assertEqual(transactions["D3"].number_format, financial_values["Contract value"].number_format)
+        self.assertTrue(all(
+            cell.data_type != "f"
+            for sheet in workbook.worksheets
+            for row in sheet.iter_rows()
+            for cell in row
+        ))
+        workbook.close()
+
+    def test_unconfigured_rate_exports_unavailable_values_without_changing_financials(self):
+        record = {**self.record, "disunRateConfigured": False}
+        workbook = load_workbook(BytesIO(disun_core.client_export_xlsx(record, {})), data_only=False)
+        financial_values = {
+            workbook["Financials"].cell(row, 1).value: workbook["Financials"].cell(row, 2)
+            for row in range(3, workbook["Financials"].max_row + 1)
+        }
+        self.assertEqual(financial_values["DiSun Rate"].value, "Not configured")
+        self.assertEqual(financial_values["DiSun Rate"].data_type, "s")
+        self.assertEqual(financial_values["Profit / loss"].value, "-")
+        self.assertEqual(financial_values["Expected final profit"].value, "-")
+        workbook.close()
+        totals = disun_core.financial_totals(record)
+        self.assertEqual(totals["net"], 2000000)
+        self.assertEqual(totals["expectedFinalProfit"], 5000000)
+
+    def test_negative_profit_uses_red_font_without_changing_the_amount(self):
+        record = {**self.record, "disunRate": 20000000}
+        workbook = load_workbook(BytesIO(disun_core.client_export_xlsx(record, {})), data_only=False)
+        profit_cell = next(
+            workbook["Financials"].cell(row, 2)
+            for row in range(3, workbook["Financials"].max_row + 1)
+            if workbook["Financials"].cell(row, 1).value == "Profit / loss"
+        )
+        self.assertEqual(profit_cell.value, -60000)
+        self.assertEqual(profit_cell.font.color.rgb, "00C34357")
+        workbook.close()
+
+    def test_filename_component_removes_paths_and_control_characters(self):
+        safe = disun_core.safe_filename_component(" ../A/B:* 009\n", "Client")
+        self.assertEqual(safe, "A_B___009")
+        self.assertEqual(disun_core.safe_filename_component("///", "Client"), "Client")
+
+    def test_authenticated_endpoint_exports_only_selected_client_and_is_read_only(self):
+        database = ExportDatabase(
+            self.row,
+            [{
+                "checklist_key": "Aadhaar card", "count": 2,
+                "filenames": ["aadhar.pdf", "=not-a-formula.xlsx"],
+            }],
+        )
+
+        @contextmanager
+        def fake_database():
+            yield database
+
+        handler = ExportHandlerHarness("/api/clients/42/export")
+        with patch.object(disun_core, "database", fake_database):
+            handler.dispatch()
+
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(handler.response_headers["Content-Type"], disun_core.XLSX_MIME_TYPE)
+        self.assertEqual(handler.response_headers["Cache-Control"], "private, no-store")
+        self.assertEqual(handler.response_headers["Vary"], "Cookie")
+        self.assertTrue(handler.wfile.getvalue().startswith(b"PK"))
+        headers = handler.response_headers["Content-Disposition"]
+        self.assertIn("filename*=UTF-8''", headers)
+        self.assertTrue(headers.endswith(".xlsx"))
+        self.assertIn(date.today().isoformat(), headers)
+        self.assertEqual(len(database.queries), 2)
+        self.assertTrue(all(query.startswith("SELECT ") for query, _ in database.queries))
+        self.assertEqual(database.queries[0][1], (42,))
+        self.assertEqual(database.queries[1][1], (42, disun_core.DOCUMENTS))
+        workbook = load_workbook(BytesIO(handler.wfile.getvalue()), data_only=False)
+        self.assertEqual(workbook.sheetnames, ["Information", "Financials", "Documents", "Transactions"])
+        self.assertEqual(workbook["Information"]["B3"].value, "=Solar, മലയാളം")
+        self.assertEqual(workbook["Information"]["B3"].data_type, "s")
+        self.assertEqual(workbook["Documents"]["D3"].value, 2)
+        self.assertEqual(workbook["Documents"]["E3"].value, "aadhar.pdf\n=not-a-formula.xlsx")
+        self.assertEqual(workbook["Documents"]["E3"].data_type, "s")
+        workbook.close()
+
+    def test_missing_and_unauthenticated_export_requests_are_rejected(self):
+        missing_database = ExportDatabase(None)
+
+        @contextmanager
+        def fake_database():
+            yield missing_database
+
+        missing = ExportHandlerHarness("/api/clients/99/export")
+        with patch.object(disun_core, "database", fake_database):
+            missing.dispatch()
+        self.assertEqual(missing.status, 404)
+        self.assertEqual(json.loads(missing.wfile.getvalue())["error"], "Client not found.")
+
+        unauthenticated = ExportHandlerHarness("/api/clients/42/export", authenticated=False)
+        with patch.object(disun_core, "database", side_effect=AssertionError("Database must not be accessed.")):
+            unauthenticated.dispatch()
+        self.assertEqual(unauthenticated.status, 401)
 
 
 class DocumentValidationTests(unittest.TestCase):

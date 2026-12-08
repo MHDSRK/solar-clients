@@ -50,8 +50,10 @@ The login page is reachable at the deployment URL. Client data, documents, and e
 
 ## Data and limits
 
-- The Documents tab tracks collection status per client across MNRE Registration, Loan Documents, KSEB Submition, and Completion. Checklist state is stored with each client record.
-- PostgreSQL stores client records, sessions, and uploaded document bytes. New attachments are linked to a checklist item with validated MIME type, size, and upload time. Existing attachments remain intact and unclassified until a user uploads a new, linked file; their checklist category is never guessed from the filename. Include the database in your backup plan.
+- The Documents tab tracks collection status across Basic Documents, Bank Documents, KSEB Submission, and Photos. Its twenty active checklist items use stable keys stored with each client record.
+- PostgreSQL stores client records, sessions, and uploaded document bytes. New attachments require a valid checklist item and are stored with validated MIME type, size, and upload time. Attachments from inactive or unclassified historical items remain visible until safely resolved. Include the database in your backup plan.
+- Each client detail page has an authenticated XLSX export for that client only, with Information, Financials, Documents, and Transactions worksheets. It includes attachment names and counts but not attachment bytes. The existing bulk CSV export remains available.
+- Oversized supported gallery images are compressed to JPEG on the client while preserving their original dimensions where possible. The per-file limit remains 3 MiB; PDFs are not compressed. The deployment package ignore file excludes local environments, credentials, caches, and temporary files without removing them from the development machine.
 - DiSun Rate and Paid to DiSun are stored as integer paise inside each client's JSON record. Legacy clients without these values load with a zero rate marked as unconfigured. Profit / loss is customer payments received minus DiSun Rate and ordinary project expenses. Expected final profit is Contract Value minus DiSun Rate and ordinary project expenses. Paid to DiSun only changes the supplier balance and is not deducted from either profit metric. Expected final profit is calculated on demand and is not stored separately.
 - The previous Cloud preview uses SQLite. Its demo records and credentials are intentionally absent from this package. GitHub and Vercel deploy the code, while your database stores your records.
 - Image structure validation uses pinned Pillow; PDF structure and encryption validation uses pinned pypdf. These dependencies verify decodeability and structure, not malware.
@@ -59,6 +61,8 @@ The login page is reachable at the deployment URL. Client data, documents, and e
 ## Document schema migration
 
 Fresh databases get the current document columns when the tables are created. Existing databases require the explicit migration before using the Documents tab. The migration adds nullable `checklist_key`, `mime_type`, and `uploaded_at` text columns, a nullable `size` bigint column, and the `(client, checklist_key)` index. It does not backfill metadata or modify existing document/customer rows. Legacy attachments remain unclassified.
+
+The client export, historical checklist validation, and gallery image compression changes require no additional database migration.
 
 The migration CLI does not use or fall back to the application's `DATABASE_URL`. It requires all of these variables:
 
@@ -144,6 +148,12 @@ Run non-database tests with:
 
 ```powershell
 & $python -m unittest discover -s tests -p test_disun_core.py -v
+```
+
+Run frontend upload and image-compression tests with:
+
+```powershell
+node --test tests/*.test.js
 ```
 
 The full suite can be run after the isolated test variables are configured:
