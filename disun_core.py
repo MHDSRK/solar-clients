@@ -24,11 +24,15 @@ from pathlib import Path
 from urllib.parse import urlsplit, quote, parse_qs
 from zoneinfo import ZoneInfo
 
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+
 from PIL import Image, UnidentifiedImageError
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 ROOT = Path(__file__).resolve().parent
+XLSX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 DATABASE_URL = os.environ.get("DATABASE_URL")
 STAGES = ["New Client", "Docs Collected", "Loan Applied", "Feasibility Booked",
           "Material Ordered", "Material Delivered", "in Progress", "Installed",
@@ -47,6 +51,23 @@ DOCUMENT_SECTIONS = [
     ]),
 ]
 DOCUMENTS = [name for _, section in DOCUMENT_SECTIONS for name in section]
+DOCUMENT_LABELS = {
+    "Aadhaar card": "Adhar Card",
+    "PAN card": "Pan Card",
+    "Latest electricity bill": "KSEB Bill",
+    "Geo Location": "Geotag Photo",
+    "Signed agreement": "Agreement",
+    "Anexure 1": "Annexure 1",
+    "Anexure 2": "Annexure 2",
+    "Anexure 3": "Annexure 3",
+    "Completion Certificate": "Completion",
+    "Plant Photos": "Plant",
+    "photo_solar_panels": "Panels",
+    "photo_inverter": "Inverter",
+    "photo_earthing": "Earthing",
+    "photo_lightning_protection": "Lightning arrester",
+    "photo_meter_mcb_dbs": "Meter & MCB DBs",
+}
 HISTORICAL_DOCUMENTS = [
     "Property/ownership proof", "Bank details", "Photo",
     "Panels Sl.No", "Inverter Spec", "Loan Completion",
@@ -422,11 +443,21 @@ def clean(data, existing_stage=None, existing=None):
             raise ValueError("Select a valid " + key + ".")
     body["archived"] = data.get("archived") is True
     collected = data.get("collectedDocuments", [])
+    existing_collected = existing.get("collectedDocuments", [])
+    if not isinstance(existing_collected, list):
+        existing_collected = []
+    historical_states = [
+        item for item in existing_collected
+        if isinstance(item, str) and item in HISTORICAL_DOCUMENTS
+    ]
     if (not isinstance(collected, list) or len(collected) > len(ALL_DOCUMENTS) or
             any(not isinstance(item, str) or item not in ALL_DOCUMENTS for item in collected) or
-            len(set(collected)) != len(collected)):
+            len(set(collected)) != len(collected) or
+            any(item in HISTORICAL_DOCUMENTS and item not in historical_states for item in collected)):
         raise ValueError("Invalid document checklist.")
-    body["collectedDocuments"] = collected
+    body["collectedDocuments"] = collected + [
+        item for item in historical_states if item not in collected
+    ]
     for key, maximum in [("capacity", 10000000), ("contract", MAX_MONEY)]:
         value = data.get(key, 0)
         if type(value) is not int or not 0 <= value <= maximum:
@@ -498,6 +529,178 @@ def rupees(paise):
     value = abs(paise)
     return ("-" if paise < 0 else "") + str(value // 100) + "." + str(value % 100).zfill(2)
 
+def safe_filename_component(value, default):
+    value = unicodedata.normalize("NFC", str(value or ""))
+    value = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", value)
+    value = re.sub(r"\s+", "_", value).strip(" ._")
+    return value[:80] or default
+
+def _write_xlsx_text(cell, value):
+    cell.value = "" if value is None else str(value)
+    cell.data_type = "s"
+    cell.number_format = "@"
+    cell.alignment = Alignment(vertical="top", wrap_text=True)
+
+def _prepare_xlsx_sheet(sheet, title, headers, widths):
+    sheet.sheet_view.showGridLines = False
+    sheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
+    title_cell = sheet.cell(1, 1)
+    _write_xlsx_text(title_cell, title)
+    title_cell.font = Font(name="Aptos Display", size=16, bold=True, color="FFFFFF")
+    title_cell.fill = PatternFill("solid", fgColor="083A2B")
+    title_cell.alignment = Alignment(vertical="center")
+    sheet.row_dimensions[1].height = 30
+    for column, header in enumerate(headers, 1):
+        cell = sheet.cell(2, column)
+        _write_xlsx_text(cell, header)
+        cell.font = Font(name="Aptos", size=10, bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="287CF6")
+        cell.alignment = Alignment(vertical="center", wrap_text=True)
+        sheet.column_dimensions[cell.column_letter].width = widths[column - 1]
+    sheet.row_dimensions[2].height = 30
+    sheet.freeze_panes = "A3"
+
+def _write_xlsx_row(sheet, row_number, values):
+    row_fill = PatternFill("solid", fgColor="F3F7FA" if row_number % 2 else "FFFFFF")
+    for column, value in enumerate(values, 1):
+        cell = sheet.cell(row_number, column)
+        if isinstance(value, (date, datetime)):
+            cell.value = value
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            cell.value = value
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+        else:
+            _write_xlsx_text(cell, value)
+        cell.fill = row_fill
+        if column == 1:
+            cell.font = Font(name="Aptos", size=10, bold=True, color="192335")
+        else:
+            cell.font = Font(name="Aptos", size=10, color="192335")
+
+def client_export_xlsx(record, attachment_inventory):
+    amounts = financial_totals(record)
+    rate_configured = record.get("disunRateConfigured", "disunRate" in record)
+    payment_status = (
+        "No Contract" if not record["contract"] else
+        "Paid" if amounts["received"] >= record["contract"] else
+        "Partially Paid" if amounts["received"] else "Unpaid"
+    )
+    workbook = Workbook()
+    information = workbook.active
+    information.title = "Information"
+    financials = workbook.create_sheet("Financials")
+    documents = workbook.create_sheet("Documents")
+    transactions = workbook.create_sheet("Transactions")
+
+    _prepare_xlsx_sheet(information, "Client Information", ["Field", "Value"], [28, 68])
+    information_rows = [
+        ("Client name", record["name"]),
+        ("Place", record["place"]),
+        ("Consumer number", record.get("consumer", "")),
+        ("Phone", record.get("phone", "")),
+        ("Email", record.get("email", "")),
+        ("Address", record.get("address", "")),
+        ("Local body", record.get("localBody", "")),
+        ("Building No.", record.get("buildingNo", "")),
+        ("Ward No.", record.get("wardNo", "")),
+        ("Plant capacity (kW)", record["capacity"] / 1000),
+        ("Panel", record.get("panel", "")),
+        ("Inverter", record.get("inverter", "")),
+        ("Work stage", record["stage"]),
+        ("Notes", record.get("notes", "")),
+    ]
+    for row_number, values in enumerate(information_rows, 3):
+        _write_xlsx_row(information, row_number, values)
+        if values[0] == "Plant capacity (kW)":
+            information.cell(row_number, 2).number_format = '0.###" kW"'
+    information.auto_filter.ref = f"A2:B{information.max_row}"
+
+    _prepare_xlsx_sheet(financials, "Financial Summary", ["Financial item", "Value"], [34, 30])
+    financial_rows = [
+        ("Contract value", record["contract"] / 100),
+        ("Payment mode", record["mode"]),
+        ("Received amount", amounts["received"] / 100),
+        ("Outstanding amount", amounts["outstanding"] / 100),
+        ("DiSun Rate", amounts["disunRate"] / 100 if rate_configured else "Not configured"),
+        ("Paid to DiSun", amounts["paidToDisun"] / 100),
+        ("Balance to DiSun", amounts["balanceToDisun"] / 100),
+        ("Expenses", amounts["expenses"] / 100),
+        ("Profit / loss", amounts["net"] / 100 if rate_configured else "-"),
+        ("Expected final profit",
+         amounts["expectedFinalProfit"] / 100 if rate_configured else "-"),
+        ("Payment status", payment_status),
+    ]
+    currency_format = '"₹"#,##0.00;[Red]-"₹"#,##0.00'
+    for row_number, values in enumerate(financial_rows, 3):
+        _write_xlsx_row(financials, row_number, values)
+        value_cell = financials.cell(row_number, 2)
+        if isinstance(values[1], (int, float)) and not isinstance(values[1], bool):
+            value_cell.number_format = currency_format
+        if values[0] in ("Profit / loss", "Expected final profit") and isinstance(values[1], (int, float)):
+            value_cell.font = Font(
+                name="Aptos", size=10,
+                color="138B4B" if values[1] > 0 else "C34357" if values[1] < 0 else "192335",
+            )
+    financials.auto_filter.ref = f"A2:B{financials.max_row}"
+
+    document_headers = [
+        "Section", "Document name", "Completion status", "Attachment count", "Attachment filenames",
+    ]
+    _prepare_xlsx_sheet(documents, "Document Checklist", document_headers, [24, 28, 22, 18, 60])
+    completed_documents = set(record.get("collectedDocuments", []))
+    for row_number, (section, key) in enumerate(
+        ((section, key) for section, section_keys in DOCUMENT_SECTIONS for key in section_keys), 3
+    ):
+        item = attachment_inventory.get(key, {})
+        filenames = item.get("filenames") or []
+        is_complete = key in completed_documents
+        _write_xlsx_row(documents, row_number, [
+            section, DOCUMENT_LABELS.get(key, key), "Complete" if is_complete else "Pending",
+            item.get("count", 0), "\n".join(str(filename) for filename in filenames),
+        ])
+        status_cell = documents.cell(row_number, 3)
+        status_cell.fill = PatternFill("solid", fgColor="E2F5EA" if is_complete else "FFF1D9")
+        status_cell.font = Font(
+            name="Aptos", size=10, bold=True, color="0B6646" if is_complete else "835307",
+        )
+        documents.row_dimensions[row_number].height = max(21, min(75, 18 * max(1, len(filenames))))
+    documents.auto_filter.ref = f"A2:E{documents.max_row}"
+
+    transaction_headers = ["Date", "Transaction type", "Description", "Amount", "Payment mode", "Notes"]
+    _prepare_xlsx_sheet(transactions, "Transaction History", transaction_headers, [18, 22, 38, 20, 24, 48])
+    transaction_rows = []
+    for sequence, (key, transaction_type) in enumerate(
+        (("payments", "Payment receipt"), ("expenses", "Expense"))
+    ):
+        for entry in record.get(key, []):
+            transaction_date = date.fromisoformat(entry["date"]) if entry.get("date") else None
+            transaction_rows.append((
+                transaction_date,
+                sequence,
+                entry.get("label", ""),
+                entry["amount"] / 100,
+                entry.get("paymentMode", entry.get("mode", "")),
+                entry.get("notes", ""),
+                transaction_type,
+            ))
+    transaction_rows.sort(key=lambda item: (
+        item[0] is None, item[0] or date.max, item[1],
+    ))
+    for row_number, item in enumerate(transaction_rows, 3):
+        transaction_date, _, description, amount, payment_mode, notes, transaction_type = item
+        _write_xlsx_row(transactions, row_number, [
+            transaction_date, transaction_type, description, amount, payment_mode, notes,
+        ])
+        transactions.cell(row_number, 1).number_format = "dd-mmm-yyyy"
+        transactions.cell(row_number, 4).number_format = currency_format
+    transactions.auto_filter.ref = f"A2:F{max(2, transactions.max_row)}"
+
+    output = BytesIO()
+    workbook.save(output)
+    workbook.close()
+    return output.getvalue()
+
 def validate_document(name, content):
     if not isinstance(name, str) or not 1 <= len(name) <= 1024:
         raise ValueError("Invalid document filename.")
@@ -567,7 +770,7 @@ class Handler(BaseHTTPRequestHandler):
             data = json.dumps(data).encode()
         self.send_response(status)
         for key, value in [
-            ("Content-Type", mime), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"),
+            ("Content-Type", mime), ("Content-Length", str(len(data))), ("Cache-Control", "private, no-store"),
             ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
             ("X-Frame-Options", "DENY"),
             ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"),
@@ -650,6 +853,8 @@ class Handler(BaseHTTPRequestHandler):
             path = urlsplit(self.path).path
             if re.fullmatch(r"/api/clients/[0-9]+/documents", path):
                 endpoint = "/api/clients/{id}/documents"
+            elif re.fullmatch(r"/api/clients/[0-9]+/export", path):
+                endpoint = "/api/clients/{id}/export"
             elif re.fullmatch(r"/api/clients/[0-9]+", path):
                 endpoint = "/api/clients/{id}"
             elif re.fullmatch(r"/api/documents/[0-9]+", path):
@@ -686,6 +891,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         method = "GET" if self.command == "HEAD" else self.command
         assets = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"),
+                  "/image-compression.js": ("image-compression.js", "text/javascript"),
+                  "/upload-queue.js": ("upload-queue.js", "text/javascript"),
                   "/lucide.js": ("lucide.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
                   "/inter.woff2": ("inter.woff2", "font/woff2")}
         if method == "GET" and path in assets:
@@ -712,6 +919,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/clients":
                 return self.send(200, clients)
             return self.export(clients)
+        match = re.fullmatch(r"/api/clients/([0-9]+)/export", path)
+        if match and method == "GET":
+            return self.export_client(int(match[1]))
         if path == "/api/clients" and method == "POST":
             data = clean(self.payload())
             stamp = now()
@@ -850,6 +1060,41 @@ class Handler(BaseHTTPRequestHandler):
                              date.fromisoformat(c["updated"][:10]).strftime("%d/%m/%Y"), c["archived"]])
         return self.send(200, output.getvalue().encode("utf-8-sig"), "text/csv; charset=utf-8",
                          [("Content-Disposition", 'attachment; filename="disun-clients.csv"')])
+
+    def export_client(self, client_id):
+        with database() as db:
+            row = db.execute("SELECT * FROM clients WHERE id=%s", (client_id,)).fetchone()
+            if not row:
+                return self.error(404, "Client not found.")
+            record = client(row)
+            attachment_inventory = {
+                item["checklist_key"]: {
+                    "count": item["count"],
+                    "filenames": item["filenames"],
+                }
+                for item in db.execute(
+                    "SELECT checklist_key,count(*) AS count,"
+                    "array_agg(name ORDER BY uploaded_at NULLS LAST,id) AS filenames "
+                    "FROM docs WHERE client=%s AND checklist_key = ANY(%s) GROUP BY checklist_key",
+                    (client_id, DOCUMENTS),
+                )
+            }
+        content = client_export_xlsx(record, attachment_inventory)
+        filename = "{}_{}_{}.xlsx".format(
+            safe_filename_component(record.get("name"), "Client"),
+            safe_filename_component(record.get("consumer"), "NoConsumer"),
+            date.today().isoformat(),
+        )
+        return self.send(
+            200,
+            content,
+            XLSX_MIME_TYPE,
+            [
+                ("Content-Disposition", 'attachment; filename="client-export.xlsx"; filename*=UTF-8\'\'' +
+                 quote(filename, safe="")),
+                ("Vary", "Cookie"),
+            ],
+        )
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "admin":

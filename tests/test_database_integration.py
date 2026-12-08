@@ -1,10 +1,13 @@
 import base64
+import csv
+import io
 import json
 import os
 import re
 import unittest
 import uuid
 from contextlib import contextmanager
+from datetime import date
 from email.message import Message
 from io import BytesIO
 from unittest.mock import patch
@@ -12,6 +15,7 @@ from unittest.mock import patch
 import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
+from openpyxl import load_workbook
 from PIL import Image
 from pypdf import PdfWriter
 
@@ -510,6 +514,33 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.assertEqual(legacy_record["buildingNo"], "")
         self.assertEqual(legacy_record["wardNo"], "")
 
+    def test_inactive_checklist_states_are_rejected_for_new_updates_and_preserved_for_old_records(self):
+        body = self._database_client_body()
+        body["collectedDocuments"] = ["Panels Sl.No"]
+        create = self._handler("POST", "/api/clients", body)
+        self.assertEqual(create.status, 400)
+
+        rejected = self._handler(
+            "PUT",
+            f"/api/clients/{self.client_id}",
+            {"rev": 1, "collectedDocuments": ["Panels Sl.No"]},
+        )
+        self.assertEqual(rejected.status, 400)
+        self.assertEqual(self._database_client_body()["collectedDocuments"], [])
+
+        body["collectedDocuments"] = ["Panels Sl.No"]
+        with self._database() as connection:
+            connection.execute(
+                "UPDATE clients SET body=%s WHERE id=%s", (json.dumps(body), self.client_id)
+            )
+        preserved = self._handler(
+            "PUT",
+            f"/api/clients/{self.client_id}",
+            {"rev": 1, "collectedDocuments": []},
+        )
+        self.assertEqual(preserved.status, 200)
+        self.assertIn("Panels Sl.No", json.loads(preserved.wfile.getvalue())["collectedDocuments"])
+
     def test_photo_checklist_supports_multiple_files_for_one_category(self):
         self._migration()
         first, _ = self._upload_for_key(1, "photo_solar_panels", filename="panel-1.png")
@@ -576,6 +607,118 @@ class DatabaseIntegrationTests(unittest.TestCase):
              for key in disun_core.DOCUMENTS},
             {key: 2 for key in disun_core.DOCUMENTS},
         )
+
+    def test_client_export_includes_selected_client_documents_and_does_not_modify_records(self):
+        self._migration()
+        body = self._database_client_body()
+        body.update({
+            "name": "Export/Client",
+            "consumer": "00007",
+            "email": "export@example.test",
+            "address": "First line,\nsecond line",
+            "localBody": "മുനിസിപ്പാലിറ്റി",
+            "buildingNo": "A/009",
+            "wardNo": "007",
+            "capacity": 8200,
+            "panel": "Panel specification",
+            "inverter": "Inverter specification",
+            "notes": 'Quoted "note", with comma',
+            "contract": 18000000,
+            "disunRate": 12000000,
+            "disunRateConfigured": True,
+            "paidToDisun": 8000000,
+            "collectedDocuments": ["Aadhaar card", "photo_meter_mcb_dbs"],
+            "payments": [{"amount": 15000000, "label": "Payment", "date": "2026-01-01"}],
+            "expenses": [{"amount": 1000000, "label": "Travel", "date": "2026-01-01"}],
+        })
+        with self._database() as connection:
+            connection.execute(
+                "UPDATE clients SET body=%s WHERE id=%s", (json.dumps(body), self.client_id)
+            )
+            attachment_bytes = self._synthetic_png()
+            connection.execute(
+                "INSERT INTO docs(client,name,data,checklist_key) VALUES(%s,%s,%s,%s)",
+                (self.client_id, "aadhar.png", attachment_bytes, "Aadhaar card"),
+            )
+            other_client = dict(body, name="Other private client", consumer="99999")
+            other_id = connection.execute(
+                "INSERT INTO clients(created,updated,body) VALUES(%s,%s,%s) RETURNING id",
+                ("2026-01-01", "2026-01-01", json.dumps(other_client)),
+            ).fetchone()["id"]
+            before_client = connection.execute(
+                "SELECT rev,body FROM clients WHERE id=%s", (self.client_id,)
+            ).fetchone()
+            before_docs = connection.execute(
+                "SELECT id,client,name,data,checklist_key FROM docs ORDER BY id"
+            ).fetchall()
+
+        exported = self._handler("GET", f"/api/clients/{self.client_id}/export")
+        self.assertEqual(exported.status, 200)
+        self.assertEqual(exported.response_headers["Cache-Control"], "private, no-store")
+        self.assertEqual(exported.response_headers["Vary"], "Cookie")
+        self.assertEqual(
+            exported.response_headers["Content-Type"], disun_core.XLSX_MIME_TYPE
+        )
+        self.assertTrue(exported.wfile.getvalue().startswith(b"PK"))
+        workbook = load_workbook(BytesIO(exported.wfile.getvalue()), data_only=False)
+        self.assertEqual(workbook.sheetnames, ["Information", "Financials", "Documents", "Transactions"])
+        information = workbook["Information"]
+        info_values = {
+            information.cell(row, 1).value: information.cell(row, 2)
+            for row in range(3, information.max_row + 1)
+        }
+        self.assertEqual(info_values["Consumer number"].value, "00007")
+        self.assertEqual(info_values["Local body"].value, "മുനിസിപ്പാലിറ്റി")
+        self.assertEqual(info_values["Building No."].value, "A/009")
+        self.assertEqual(info_values["Ward No."].value, "007")
+        self.assertEqual(info_values["Plant capacity (kW)"].value, 8.2)
+        financial_values = {
+            workbook["Financials"].cell(row, 1).value: workbook["Financials"].cell(row, 2).value
+            for row in range(3, workbook["Financials"].max_row + 1)
+        }
+        self.assertEqual(financial_values["Profit / loss"], 20000)
+        documents = workbook["Documents"]
+        self.assertEqual(documents.max_row - 2, 20)
+        self.assertEqual(documents["C3"].value, "Complete")
+        self.assertEqual(documents["D3"].value, 1)
+        self.assertEqual(documents["E3"].value, "aadhar.png")
+        self.assertEqual(documents["C22"].value, "Complete")
+        self.assertEqual(documents["D22"].value, 0)
+        self.assertEqual(workbook["Transactions"].max_row, 5)
+        self.assertNotIn(
+            "Other private client",
+            [cell.value for sheet in workbook.worksheets for row in sheet.iter_rows() for cell in row],
+        )
+        workbook.close()
+
+        filename_header = exported.response_headers["Content-Disposition"]
+        self.assertIn("Export_Client_00007_", filename_header)
+        self.assertIn(date.today().isoformat(), filename_header)
+        self.assertTrue(filename_header.endswith(".xlsx"))
+        self.assertNotIn("/", filename_header)
+        with self._database() as connection:
+            after_client = connection.execute(
+                "SELECT rev,body FROM clients WHERE id=%s", (self.client_id,)
+            ).fetchone()
+            after_docs = connection.execute(
+                "SELECT id,client,name,data,checklist_key FROM docs ORDER BY id"
+            ).fetchall()
+            self.assertIsNotNone(connection.execute(
+                "SELECT id FROM clients WHERE id=%s", (other_id,)
+            ).fetchone())
+        self.assertEqual(after_client, before_client)
+        self.assertEqual(after_docs, before_docs)
+
+    def test_client_export_missing_client_and_unauthenticated_request(self):
+        missing = self._handler("GET", "/api/clients/999999/export")
+        self.assertEqual(missing.status, 404)
+        self.assertEqual(json.loads(missing.wfile.getvalue())["error"], "Client not found.")
+
+        unauthenticated = UnauthenticatedHandlerHarness(
+            "GET", f"/api/clients/{self.client_id}/export"
+        )
+        unauthenticated.route()
+        self.assertEqual(unauthenticated.status, 401)
 
     def test_removed_category_attachments_remain_listable_but_cannot_be_uploaded(self):
         self._migration()
