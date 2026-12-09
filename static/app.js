@@ -44,10 +44,8 @@ const clientDateLabel = value => {
 const initials = name => name.split(/\s+/).slice(0, 2).map(word => word[0]).join("").toUpperCase();
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]);
 const icon = name => '<i data-lucide="' + name + '" aria-hidden="true"></i>';
-const brandLogo = '<img class="brand-mark" src="/favicon-48.png?v=2" alt="">';
+const brandLogo = '<img class="brand-mark" src="/favicon-48.png?v=3" alt="">';
 const brand = '<div class="brand"><div class="logo">' + brandLogo + '</div><div>DISUN<small>ENERGY</small></div></div>';
-const brandIcon = '<div class="brand"><button type="button" class="logo" data-act="home" aria-label="Home" title="Home">' +
-  brandLogo + '</button></div>';
 const repaint = () => window.lucide?.createIcons();
 const button = (action, label, glyph, extra = "") => '<button type="button" class="btn ' + extra + '" data-act="' + action + '">' + (glyph ? icon(glyph) : "") + esc(label) + '</button>';
 const iconButton = (action, label, glyph, extra = "") => '<button type="button" class="iconbtn ' + extra + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(glyph) + '</button>';
@@ -140,25 +138,18 @@ function loginView() {
 function shell(content, title) {
   const nav = (page, label, glyph) => '<button type="button" class="menu-item" role="menuitem" data-act="' + page + '"' +
     (state.page === page || (state.page === "detail" && page === state.origin) ? ' aria-current="page"' : "") +
-    '>' + (page === "dashboard" ? brandLogo : icon(glyph)) + '<span>' + label + '</span></button>';
-  const bottomActive = action => state.page === action ||
-    (action === "home" && state.page === "detail" && state.origin !== "archive");
-  const bottomNav = '<nav class="bottom-nav" aria-label="Mobile navigation">' +
-    '<button type="button" data-act="bottom-dashboard"' + (bottomActive("dashboard") ? ' aria-current="page"' : "") +
-      '>' + brandLogo + '<span>Dashboard</span></button>' +
-    '<button type="button" data-act="bottom-clients"' + (bottomActive("home") ? ' aria-current="page"' : "") +
-      '>' + icon("users") + '<span>Clients</span></button>' +
-    '<button type="button" data-act="bottom-add" class="bottom-nav-add">' + icon("plus") + '<span>Add Client</span></button>' +
-    '<button type="button" data-act="bottom-archive"' + (bottomActive("archive") ? ' aria-current="page"' : "") +
-      '>' + icon("archive") + '<span>Archive</span></button></nav>';
-  return '<div class="shell"><aside class="sidebar">' + brandIcon + '</aside><div><header class="topbar"><div class="crumb"><strong>' + esc(title) +
-    '</strong></div><div class="tools"><div class="profile-menu-anchor"><button type="button" class="avatar-trigger" data-act="profile-menu" aria-label="Open account menu" aria-haspopup="menu" aria-expanded="' + state.menuOpen + '" aria-controls="profile-menu">' +
+    '>' + icon(glyph) + '<span>' + label + '</span></button>';
+  const leading = state.page === "home"
+    ? '<div class="header-logo">' + brandLogo.replace('alt=""', 'alt="SOLAR WORK REGISTER"') + '</div>'
+    : iconButton("back-clients", "Back to Clients", "arrow-left", "header-back");
+  return '<div class="shell"><header class="topbar"><div class="header-leading">' + leading +
+    '</div><div class="crumb"><strong>' + esc(title) + '</strong></div><div class="tools"><div class="profile-menu-anchor"><button type="button" class="avatar-trigger" data-act="profile-menu" aria-label="Open account menu" aria-haspopup="menu" aria-expanded="' + state.menuOpen + '" aria-controls="profile-menu">' +
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="8" r="3.5" fill="currentColor" stroke="none"></circle><path d="M4.8 19.2a8 8 0 0 1 14.4 0A9.8 9.8 0 0 1 12 22a9.8 9.8 0 0 1-7.2-2.8Z" fill="currentColor" stroke="none"></path></svg></button>' +
     '<div class="profile-menu" id="profile-menu" role="menu" aria-label="Account menu"' + (state.menuOpen ? "" : " hidden") + '>' +
     '<div class="menu-account">MHD SRK<small>Administrator</small></div>' +
     nav("dashboard", "Dashboard", "layout-dashboard") + nav("archive", "Archive", "archive") + menuThemeButton() +
-    '<button type="button" class="menu-item" role="menuitem" data-act="logout">' + icon("log-out") + '<span>Sign out</span></button></div></div></div></header><main class="workspace">' + content + '</main>' +
-    bottomNav + '</div></div>';
+    '<button type="button" class="menu-item" role="menuitem" data-act="logout">' + icon("log-out") + '<span>Sign out</span></button></div></div></div></header><main class="workspace">' +
+    content + '</main></div>';
 }
 
 function metrics(clients) {
@@ -246,9 +237,9 @@ function listView() {
   const capacities = [...new Set(clients.map(client => client.capacity))].sort((a, b) => a - b);
   const stages = [...new Set([...state.session.stages, ...clients.map(client => client.stage)])];
   const select = (key, label, choices) => '<select class="picker" data-filter="' + key + '" aria-label="' + label + '">' + options(choices, filters[key]) + '</select>';
-  const actions = archive ? "" : '<div class="heading-actions">' + button("new-client", "Add client", "plus", "primary") + '</div>';
-  const heading = archive ? '<div class="heading"><div><h1>Archived clients</h1><p class="sub">Review and restore archived client records.</p></div>' +
-    '<div class="heading-actions"><a href="/api/export" class="btn">' + icon("download") + ' Export CSV</a></div></div>' : "";
+  const actions = archive
+    ? '<a href="/api/export" class="btn">' + icon("download") + ' Export CSV</a>'
+    : iconButton("new-client", "Add Client", "plus", "btn primary add-client-button");
   const filterPanel = '<div id="client-filter-panel" class="filter-panel" role="group" aria-label="Client filters"' +
     (state.more ? "" : " hidden") + '>' +
     select("stage", "Work stage", [["", "All stages"], ...stages]) +
@@ -257,10 +248,10 @@ function listView() {
     select("capacity", "Plant capacity", [["", "All capacities"], ...capacities.map(capacity => [capacity, capacity / 1000 + " kW"])]) +
     select("mode", "Payment mode", [["", "All payment modes"], ...state.session.modes]) +
     button("reset", "Clear filters") + '</div>';
-  return heading +
-    '<section class="panel filterable" aria-label="Client directory"><div class="panel-head"><div><h2>' + (archive ? "Archive" : "Client directory") +
-    ' <span class="count">' + clients.length + '</span></h2>' +
-    (archive ? '<p class="sub">Search previously archived projects.</p>' : "") + '</div>' + actions + '</div>' +
+  return '<section class="panel filterable" aria-label="' + (archive ? "Archived clients" : "Client directory") +
+    '"><div class="panel-head">' + (archive
+      ? '<span class="count archive-count">' + clients.length + ' archived</span>' + actions
+      : '<h2>Client Directory <span class="count">' + clients.length + '</span></h2>' + actions) + '</div>' +
     '<div class="filters"><label class="search">' + icon("search") +
     '<input type="search" aria-label="Search by name, place, phone or consumer number" data-filter="search" placeholder="Search clients…" value="' + esc(filters.search) + '"></label>' +
     '<div class="filter-menu-wrap">' + '<button type="button" class="iconbtn" aria-label="More filters" title="More filters" aria-expanded="' + state.more +
@@ -271,8 +262,8 @@ function listView() {
 }
 
 function dashboardView() {
-  return '<div class="heading"><div><h1>Client dashboard</h1><p class="sub">Track solar projects, client payments, and installation progress.</p></div></div>' +
-    (state.session.preview ? '<p class="demo">Preview workspace · Fictional client records</p>' : "") + metrics(state.clients);
+  return (state.session.preview ? '<p class="demo">Preview workspace · Fictional client records</p>' : "") +
+    metrics(state.clients);
 }
 
 function detailPairs(pairs, className = "") {
@@ -310,8 +301,8 @@ function entryList(client, type) {
       '<button class="iconbtn" title="Delete entry" aria-label="Remove entry" data-act="remove-entry" data-index="' + index + '">' + icon("trash-2") + '</button></td></tr>').join("") +
     '</tbody></table></div>' : '<div class="empty">No ' + label + ' recorded.</div>';
   return '<section class="panel transaction-panel"><div class="panel-head"><h2>' + (type === "payments" ? "Payments" : "Expenses") + '</h2>' +
-    '<button type="button" class="btn primary add-entry" data-act="add-entry" aria-label="' + addLabel +
-    '" title="' + addLabel + '">' + icon("plus") + '</button></div>' + content + '</section>';
+    '<button type="button" class="btn primary add-entry" data-act="add-entry" aria-label="Add entry" title="' +
+    addLabel + '">' + icon("plus") + '</button></div>' + content + '</section>';
 }
 function supplierBalanceLabel(balance) {
   return balance < 0 ? money(-balance) + " advance" : money(balance);
@@ -340,7 +331,7 @@ function supplierSummary(client) {
     '<div class="supplier-grid"><label class="supplier-rate"><span>DiSun Rate (₹)</span><output class="readonly-value">' + rateValue + '</output></label>' +
     '<form id="paid-disun-form" data-rate="' + amounts.disunRate + '"><label><span>Paid to DiSun (₹)</span>' +
     '<input class="text-input" id="paid-to-disun" name="paidToDisun" type="text" inputmode="decimal" autocomplete="off" maxlength="24" required value="' +
-    formatIndianAmount(amounts.paidToDisun) + '"></label><button class="btn primary supplier-save" type="submit" aria-label="Save Paid to DiSun" title="Save">' +
+    formatIndianAmount(amounts.paidToDisun) + '"></label><button class="btn primary supplier-save" type="submit" aria-label="Save Paid to DiSun" title="Save Paid to DiSun">' +
     icon("save") + '</button>' +
     '<p class="error" role="alert"></p></form><div class="supplier-balance-row"><span>Balance to DiSun</span>' +
     '<output id="supplier-balance" aria-live="polite">' + balanceValue + '</output></div></div></section>';
@@ -681,7 +672,7 @@ async function exportClientXlsx(clientId) {
 }
 function detailView() {
   const client = current();
-  if (!client) return '<div class="empty"><p>Client record unavailable.</p><p><a href="#home">Return to client directory</a></p></div>';
+  if (!client) return '<div class="empty"><p>Client record unavailable.</p></div>';
   const amounts = totals(client);
   const progressIndex = stageColorIndex(client.stage);
   const paused = !Number.isInteger(progressIndex) || progressIndex < 0 || progressIndex >= stageColors.length;
@@ -707,12 +698,12 @@ function detailView() {
     content = '<div class="detail-grid">' +
       section("Information", detailPairs([
         ["Place", client.place], ["Consumer number", client.consumer],
-        ["Phone", telephoneLink(client.phone), { html: true }], ["Email", emailLink(client.email), { html: true }],
+        ["Phone", telephoneLink(client.phone), { html: true }], ["Email ID", emailLink(client.email), { html: true }],
         ["Address", client.address], ["Local body", client.localBody],
         ["Building No.", client.buildingNo], ["Ward No.", client.wardNo],
-        ["Plant capacity (kW)", (client.capacity / 1000) + " kW", { wide: true }],
-        ["Panel", client.panel], ["Inverter", client.inverter],
         ["KSEB Section", client.ksebSection],
+        ["Plant Capacity (kW)", (client.capacity / 1000) + " kW"],
+        ["Panel", client.panel], ["Inverter", client.inverter],
         ["Start Date", clientDateLabel(client.startDate)],
         ["Completion Date", clientDateLabel(client.completionDate)],
         ["Notes", client.notes, { wide: true }],
@@ -754,8 +745,8 @@ function detailView() {
 
 function render() {
   app.innerHTML = !state.account ? loginView() :
-    state.page === "detail" ? shell(detailView(), "Client details") :
-    state.page === "dashboard" ? shell(dashboardView(), "Client dashboard") :
+    state.page === "detail" ? shell(detailView(), "Client Details") :
+    state.page === "dashboard" ? shell(dashboardView(), "Client Dashboard") :
     shell(listView(), state.page === "archive" ? "Archive" : "SOLAR WORK REGISTER");
   repaint();
 }
@@ -1159,6 +1150,11 @@ document.addEventListener("click", async event => {
       state.clients = [];
       history.replaceState(null, "", "/");
       render();
+    } else if (action === "back-clients") {
+      setMenuOpen(false);
+      Object.assign(filters, {search:"", stage:"", status:"", capacity:"", mode:"", sort:"entered"});
+      state.more = false;
+      location.hash = "home";
     } else if (["home", "dashboard", "archive"].includes(action)) {
       setMenuOpen(false);
       if (state.page !== action || location.hash !== "#" + action) {
@@ -1175,18 +1171,6 @@ document.addEventListener("click", async event => {
     } else if (action === "new-client") editClient();
     else if (action === "edit-client") editClient(client);
     else if (action === "close") closeModal();
-    else if (action === "bottom-dashboard") {
-      setMenuOpen(false);
-      location.hash = "dashboard";
-    } else if (action === "bottom-clients") {
-      setMenuOpen(false);
-      location.hash = "home";
-    } else if (action === "bottom-add") {
-      editClient();
-    } else if (action === "bottom-archive") {
-      setMenuOpen(false);
-      location.hash = "archive";
-    }
     else if (action === "toggle-archive") {
       const verb = client.archived ? "Restore" : "Archive";
       confirmChange(verb + " client", verb + " " + client.name + "?", async () => {

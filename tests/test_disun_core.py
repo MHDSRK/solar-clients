@@ -386,14 +386,14 @@ class StaticAssetTests(unittest.TestCase):
             self.assertLessEqual(bounds[2], 461)
             self.assertLessEqual(bounds[3], 461)
 
-        manifest_handler = ExportHandlerHarness("/manifest.webmanifest?v=2")
+        manifest_handler = ExportHandlerHarness("/manifest.webmanifest?v=3")
         manifest_handler.dispatch()
         self.assertEqual(
             manifest_handler.response_headers["Content-Type"], "application/manifest+json"
         )
         manifest = json.loads(manifest_handler.wfile.getvalue())
         self.assertIn(
-            {"src": "/maskable-icon-512.png?v=2", "sizes": "512x512",
+            {"src": "/maskable-icon-512.png?v=3", "sizes": "512x512",
              "type": "image/png", "purpose": "maskable"},
             manifest["icons"],
         )
@@ -463,6 +463,14 @@ class ClientExportTests(unittest.TestCase):
             information.cell(row, 1).value: information.cell(row, 2)
             for row in range(3, information.max_row + 1)
         }
+        self.assertEqual(
+            list(info_values),
+            [
+                "Client name", "Place", "Consumer number", "Phone", "Email ID", "Address",
+                "Local body", "Building No.", "Ward No.", "KSEB Section", "Plant Capacity (kW)",
+                "Panel", "Inverter", "Start Date", "Completion Date", "Work stage", "Notes",
+            ],
+        )
         self.assertEqual(len(info_values), 17)
         self.assertEqual(info_values["Client name"].value, "=Solar, മലയാളം")
         self.assertEqual(info_values["Client name"].data_type, "s")
@@ -471,7 +479,7 @@ class ClientExportTests(unittest.TestCase):
         self.assertEqual(info_values["Local body"].value, "മുനിസിപ്പാലിറ്റി")
         self.assertEqual(info_values["Building No."].value, "A/009")
         self.assertEqual(info_values["Ward No."].value, "007")
-        self.assertEqual(info_values["Plant capacity (kW)"].value, 8.2)
+        self.assertEqual(info_values["Plant Capacity (kW)"].value, 8.2)
         self.assertEqual(info_values["Panel"].value, "Panel specification")
         self.assertEqual(info_values["Inverter"].value, "Inverter specification")
         self.assertEqual(info_values["KSEB Section"].value, "North Paravur")
